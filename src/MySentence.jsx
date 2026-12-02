@@ -27,7 +27,7 @@ export async function checkLearnerSentence(ai, word, sentence) {
 }
 
 /**
- * "Mein Satz": write a sentence with the word. Checking saves it automatically:
+ * "Mein Satz": write a sentence with the word. Pressing "Check & save" (or Enter) saves it:
  * with the AI correction when available, as written when AI is off or fails.
  * ai: async (messages) => text, or null when AI is off.
  * onSave(entry) stores { text, corrected, correct, why, at } on the word.
