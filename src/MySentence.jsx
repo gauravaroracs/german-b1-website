@@ -27,7 +27,7 @@ export async function checkLearnerSentence(ai, word, sentence) {
 }
 
 /**
- * "Mein Satz": write a sentence with the word. Pressing "Check & save" (or Enter) saves it:
+ * "Mein Satz": write a sentence with the word. Checking saves it automatically:
  * with the AI correction when available, as written when AI is off or fails.
  * ai: async (messages) => text, or null when AI is off.
  * onSave(entry) stores { text, corrected, correct, why, at } on the word.
@@ -70,7 +70,7 @@ export default function MySentence({ word, ai, saved = [], onSave, onRemove, tod
       <textarea id={`my-sentence-input-${word.id}`} rows={2} value={draft} onChange={(event) => { setDraft(event.target.value); setNotice(""); }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} placeholder={`Ich … ${word.word} …`} className="dm-input" />
       <div className="flex flex-wrap items-center gap-3">
         <button type="submit" disabled={!draft.trim() || checking} className="dm-btn dm-btn-filled"><Sparkles size={18} aria-hidden="true" />{checking ? "Checking…" : "Check & save"}</button>
-        <span className="dm-muted">Press to check it. It saves when you do.</span>
+        <span className="dm-muted">Press the button or Enter. It saves when you do.</span>
       </div>
     </form>
     {notice && <p role="status" className="dm-banner dm-banner-info mt-3">{notice}</p>}

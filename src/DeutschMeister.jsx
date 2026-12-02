@@ -3298,6 +3298,7 @@ function QuickVocabModal({ open, onClose, onReview = () => {}, apiKey, vocabWord
     setError("");
     setSavedEntries([]);
     setPreview({ ...entry, saved: true });
+    setVocabWords((current) => current.map((item) => item.id === entry.id ? { ...item, openCount: (Number(item.openCount) || 0) + 1, lastOpenedAt: todayKey } : item));
   };
 
   const saveWordEntry = (raw) => {
@@ -3342,7 +3343,8 @@ function QuickVocabModal({ open, onClose, onReview = () => {}, apiKey, vocabWord
       saveWordEntry(saved[0]);
     } catch (error) {
       setPreview(null);
-      setError(error.message || "Could not get the meaning. Check your API key and try again.");
+      saveWordEntry({ word: word.trim(), translation: "", wordType: "noun", addedAt: todayKey, srsDue: todayKey });
+      setError(`${error.message || "Could not get the meaning."} The word is saved anyway. Open it later to add the meaning.`);
     } finally {
       setLoading(false);
     }
@@ -3824,11 +3826,16 @@ function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabW
     setDraft(normalizeVocabWord({ id: `draft-${Date.now()}`, word: word.trim(), translation: "", wordType: "noun" }));
   };
 
-  const openWord = (item) => {
-    const opened = { ...item, openCount: (Number(item.openCount) || 0) + 1, lastOpenedAt: todayKey };
-    setVocabWords((current) => current.map((entry) => entry.id === item.id ? { ...entry, openCount: (Number(entry.openCount) || 0) + 1, lastOpenedAt: todayKey } : entry));
-    setDetailWord(opened);
-  };
+  const openWord = (item) => setDetailWord(item);
+  // Count every time a word is opened, however it was opened.
+  const countedOpenId = useRef(null);
+  useEffect(() => {
+    const id = detailWord?.id;
+    if (!id) { countedOpenId.current = null; return; }
+    if (countedOpenId.current === id) return;
+    countedOpenId.current = id;
+    setVocabWords((current) => current.map((entry) => entry.id === id ? { ...entry, openCount: (Number(entry.openCount) || 0) + 1, lastOpenedAt: todayKey } : entry));
+  }, [detailWord?.id]);
 
   const saveAndOpenWord = (raw, notice = "Saved to Words.") => {
     const candidate = normalizeVocabWord({ ...raw, id: raw.id && !String(raw.id).startsWith("draft-") ? raw.id : `${Date.now()}`, addedAt: raw.addedAt || todayKey, srsDue: raw.srsDue || todayKey });
@@ -4024,7 +4031,7 @@ function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabW
             <p className="min-h-10 text-sm leading-relaxed text-[#374151] [display:-webkit-box] [-webkit-line-clamp:2] [-webkit-box-orient:vertical] overflow-hidden">{boldWord(item.contexts?.[0]?.sentence || "", item.word)}</p>
             {item.contexts?.[0]?.translation && <p className="mt-1 text-xs italic leading-relaxed text-[#5f6368] [display:-webkit-box] [-webkit-line-clamp:2] [-webkit-box-orient:vertical] overflow-hidden">{item.contexts[0].translation}</p>}
             <div className="mt-4 flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-wide text-[#5f6368]">{item.addedAt ? `Added ${item.addedAt}` : "Date unknown"}{item.openCount ? ` · Opened ${item.openCount}×` : ""}</span>
+              <span className="flex flex-col text-xs font-bold uppercase tracking-wide text-[#5f6368]"><span>{item.addedAt ? `Added ${item.addedAt}` : "Date unknown"}</span><span className="text-[#0b57d0]">👁 Opened {item.openCount || 0}×</span></span>
               <span className={`dm-strength dm-status-${statusOf(item, todayKey)}`}>{STATUS_LABELS[statusOf(item, todayKey)]}<StrengthBadge word={item} today={todayKey} /></span>
             </div>
           </MotionArticle>
