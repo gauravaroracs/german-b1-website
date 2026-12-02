@@ -44,3 +44,8 @@ test('explicit list override keeps a punctuation-classified input reviewable', a
   assert.equal(classifyVocabInput(input), 'sentence');
   assert.deepEqual(parseSeparatedItems(input), ['Brot', 'Milch', 'Wasser.']);
 });
+
+test('question and pronoun phrases count as sentences, not words', () => {
+  for (const value of ['Worum ging es', 'Was machst du', 'Wie geht es dir', 'Es handelt sich um einen Fehler']) assert.equal(classifyVocabInput(value), 'sentence', value);
+  for (const value of ['sich freuen auf', 'in Kraft treten', 'handeln', 'die Frist', 'zur Verfügung stehen']) assert.equal(classifyVocabInput(value), 'word', value);
+});

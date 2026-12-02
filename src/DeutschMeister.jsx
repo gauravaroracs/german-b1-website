@@ -3343,8 +3343,11 @@ function QuickVocabModal({ open, onClose, onReview = () => {}, apiKey, vocabWord
       saveWordEntry(saved[0]);
     } catch (error) {
       setPreview(null);
-      saveWordEntry({ word: word.trim(), translation: "", wordType: "noun", addedAt: todayKey, srsDue: todayKey });
-      setError(`${error.message || "Could not get the meaning."} The word is saved anyway. Open it later to add the meaning.`);
+      const bare = word.trim();
+      if (bare.split(/\s+/).length <= 2) {
+        saveWordEntry({ word: bare, translation: "", wordType: "noun", addedAt: todayKey, srsDue: todayKey });
+        setError(`${error.message || "Could not get the meaning."} The word is saved anyway. Open it later to add the meaning.`);
+      } else setError(error.message || "Could not get the meaning. Check your API key and try again.");
     } finally {
       setLoading(false);
     }
