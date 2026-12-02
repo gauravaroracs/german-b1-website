@@ -23,6 +23,20 @@ test("older word picks are stable for one date and change across dates", () => {
   assert.notDeepEqual(selectDailyStoryWords(words, "2026-11-28").slice(3).map((word) => word.id), first.slice(3));
 });
 
+test("daily vocabulary skips duplicate records while retaining different meanings", () => {
+  const entries = [
+    { id: "a", word: "Bank", artikel: "die", translation: "bank", addedAt: "2026-11-27" },
+    { id: "b", word: "die Bank", translation: "bank", addedAt: "2026-11-26" },
+    { id: "a", word: "Bank", translation: "duplicate id", addedAt: "2026-11-25" },
+    { id: "c", word: "Bank", translation: "bench", addedAt: "2026-11-24" },
+    ...words,
+  ];
+  const selected = selectDailyStoryWords(entries, "2026-11-27");
+  assert.deepEqual(selected.slice(0, 3).map((word) => word.id), ["a", "c", 8]);
+  assert.equal(selected.length, 5);
+  assert.equal(new Set(selected.map((word) => word.id)).size, 5);
+});
+
 test("offline story choice prefers today's saved-word match and rotates theme", () => {
   const stories = [
     { id: "realistic", title: "Alltag", words: [{ word: "Termin" }] },

@@ -2,14 +2,14 @@ const nonempty = (value) => typeof value === "string" && value.trim().length > 0
 
 export function validateGeneratedStory(value) {
   if (!value || !nonempty(value.title) || !nonempty(value.category) || !nonempty(value.text) || !nonempty(value.nextPrompt) || !nonempty(value.modelContinuation) || !Array.isArray(value.words) || !Array.isArray(value.questions) || !value.questions.length) return null;
-  if (value.questions.length > 4) return null;
+  if (!nonempty(value.translation) || value.questions.length !== 3) return null;
   if (value.words.some((item) => !item || !nonempty(item.word) || !nonempty(item.meaning))) return null;
-  if (value.questions.some((item) => !item || !nonempty(item.q) || !Array.isArray(item.options) || item.options.length < 2 || item.options.some((option) => !nonempty(option)) || !nonempty(item.answer) || !item.options.includes(item.answer))) return null;
+  if (value.questions.some((item) => !item || !nonempty(item.q) || !Array.isArray(item.options) || item.options.length < 2 || item.options.length > 6 || item.options.some((option) => !nonempty(option)) || !nonempty(item.answer) || !item.options.includes(item.answer) || new Set(item.options.map((option) => option.trim().toLocaleLowerCase("de"))).size !== item.options.length)) return null;
   return {
-    title: value.title,
-    category: value.category,
-    text: value.text,
-    translation: nonempty(value.translation) ? value.translation.trim() : "",
+    title: value.title.trim(),
+    category: value.category.trim(),
+    text: value.text.trim(),
+    translation: value.translation.trim(),
     words: value.words.map(({ word, meaning, lemma, artikel, plural, wordType, cefrLevel, forms }) => ({
       word,
       meaning,
@@ -20,7 +20,7 @@ export function validateGeneratedStory(value) {
       ...(nonempty(cefrLevel) && /^(A[12]|B[12]|C[12])$/.test(cefrLevel.trim()) ? { cefrLevel: cefrLevel.trim() } : {}),
       ...(forms && typeof forms === "object" && !Array.isArray(forms) ? { forms: Object.fromEntries(Object.entries(forms).filter(([, form]) => nonempty(form)).map(([key, form]) => [key, form.trim()])) } : {}),
     })),
-    questions: value.questions.map(({ q, options, answer }) => ({ q, options, answer })),
+    questions: value.questions.map(({ q, options, answer }) => ({ q: q.trim(), options: options.map((option) => option.trim()), answer: answer.trim() })),
     nextPrompt: value.nextPrompt,
     modelContinuation: value.modelContinuation,
   };

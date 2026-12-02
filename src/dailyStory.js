@@ -20,16 +20,24 @@ export function dailyStoryTheme(dateKey) {
 }
 
 export function selectDailyStoryWords(words, dateKey) {
+  const seenIds = new Set();
+  const seenWords = new Set();
   const ordered = (Array.isArray(words) ? words : [])
     .map((word, index) => ({ word, index, addedAt: String(word?.addedAt || word?.dateAdded || "") }))
     .filter(({ word }) => word?.id != null && typeof word.word === "string" && word.word.trim())
-    .sort((a, b) => b.addedAt.localeCompare(a.addedAt) || a.index - b.index);
+    .sort((a, b) => b.addedAt.localeCompare(a.addedAt) || a.index - b.index)
+    .filter(({ word }) => {
+      const key = `${normalizedWord(word.word)}:${String(word.translation || word.meaning || "").trim().toLocaleLowerCase("en")}`;
+      if (seenIds.has(word.id) || seenWords.has(key)) return false;
+      seenIds.add(word.id); seenWords.add(key);
+      return true;
+    });
 
   const recent = ordered.slice(0, 3);
   const older = ordered.slice(3);
   if (older.length <= 2) return [...recent, ...older].map(({ word }) => word);
 
-  const offset = dateNumber(dateKey) % older.length;
+  const offset = ((dateNumber(dateKey) % older.length) + older.length) % older.length;
   const second = (offset + Math.floor(older.length / 2)) % older.length;
   const selectedOlder = [...new Set([offset, second])].sort((a, b) => a - b).map((index) => older[index]);
   return [...recent, ...selectedOlder].map(({ word }) => word);

@@ -57,7 +57,7 @@ async function createFixture() {
   };
   const local = {
     async get(key) { return values.get(key); },
-    async set(key, value) { if (holdLocal) { const held = holdLocal; holdLocal = null; await held.promise; } if (failLocal) { failLocal = false; throw new Error('local save failed'); } values.set(key, value); },
+    async set(key, value, { signal } = {}) { if (holdLocal) { const held = holdLocal; holdLocal = null; await held.promise; } signal?.throwIfAborted(); if (failLocal) { failLocal = false; throw new Error('local save failed'); } values.set(key, value); },
     async remove(key) { values.delete(key); },
   };
   const key = `__cloudTest_${Math.random().toString(36).slice(2)}`;
@@ -90,6 +90,39 @@ test('local acknowledgement reports a failed local save', async () => {
   f.failLocal();
   await assert.rejects(f.storage.setWithLocalAck('draft', 'saved'), /local save failed/);
   assert.equal(f.remote.has('user-a:draft'), false);
+});
+
+test('an aborted local candidate never reaches the account or overwrites a saved edit when retry fails', async () => {
+  const f = await createFixture();
+  await f.storage.set('draft', 'original');
+  const gate = f.holdLocal();
+  const controller = new AbortController();
+  const stale = f.storage.bindCurrentUser().setWithLocalAck('draft', 'stale enrichment', { signal: controller.signal });
+  await nextTurn();
+  controller.abort(Object.assign(new Error('changed'), { name: 'StateChangedError' }));
+  const newer = f.storage.set('draft', 'new learner note');
+  gate.resolve();
+  await assert.rejects(stale, /changed/);
+  await newer;
+  f.failLocal();
+  await assert.rejects(f.storage.setWithLocalAck('draft', 'rebased enrichment'), /local save failed/);
+  assert.equal(record(f, 'user-a', 'draft').value, 'new learner note');
+  assert.equal(f.remote.get('user-a:draft'), 'new learner note');
+  assert.equal(f.operations.some((operation) => operation.includes('stale enrichment')), false);
+});
+
+test('browser-only local acknowledgements also forward cancellation', async () => {
+  const f = await createFixture();
+  f.module.setCloudStorageUser(null);
+  await f.storage.set('draft', 'original');
+  const gate = f.holdLocal();
+  const controller = new AbortController();
+  const stale = f.storage.setWithLocalAck('draft', 'stale', { signal: controller.signal });
+  await nextTurn();
+  controller.abort(new Error('changed'));
+  gate.resolve();
+  await assert.rejects(stale, /changed/);
+  assert.equal(JSON.parse(f.values.get('draft')), 'original');
 });
 
 test('an unrelated successful sync does not hide a pending error and subscribers are notified', async () => {

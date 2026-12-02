@@ -12,7 +12,7 @@ export function withLocalApiKey(versioned, local, isCurrentSession) {
     } else if (method === "remove") {
       result = await local.remove(key);
     } else {
-      result = await local.set(key, JSON.stringify(args[0]));
+      result = await local.set(key, JSON.stringify(args[0]), args[1]);
     }
     check();
     return result;

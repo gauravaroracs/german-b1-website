@@ -17,3 +17,11 @@ test('does not report a normal account-session invalidation as a storage failure
   await assert.rejects(storage.get('key'), /session changed/);
   assert.equal(failures, 0);
 });
+
+test('an intentional stale-state transaction cancellation is not reported as a disk failure', async () => {
+  let failures = 0;
+  const changed = Object.assign(new Error('changed'), { name: 'StateChangedError' });
+  const storage = withStorageFailureNotice({ setWithLocalAck: async () => { throw changed; } }, () => { failures += 1; });
+  await assert.rejects(storage.setWithLocalAck('key', 1), (error) => error === changed);
+  assert.equal(failures, 0);
+});

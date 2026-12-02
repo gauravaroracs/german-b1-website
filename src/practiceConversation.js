@@ -1,4 +1,12 @@
+import { packPracticeMessages } from "./practiceHistory.js";
+
 const nonempty = (value) => typeof value === "string" && value.trim().length > 0;
+
+export async function persistPracticeTurn({ messages, history, input, turn, persistMessages, id }) {
+  const next = [...messages, { id: `${id}-user`, role: "user", text: input }, { id: `${id}-lena`, role: "assistant", turn }];
+  await persistMessages(packPracticeMessages(next, history));
+  return next;
+}
 
 export function validatePracticeTurn(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -26,7 +34,7 @@ export function validatePracticeTurn(value) {
 export function buildPracticeTurnMessages({ scenario, level = "B1", history = [], input, savedWords = [] }) {
   const safeLevel = level === "A2" ? "A2" : "B1";
   const vocabulary = (Array.isArray(savedWords) ? savedWords : []).slice(0, 5).map((item) => ({
-    word: [item?.artikel, item?.word].filter(nonempty).join(" "),
+    word: [item?.artikel, item?.word].filter(nonempty).join(" ").slice(0, 160),
     meaning: typeof item?.translation === "string" ? item.translation.trim().slice(0, 160) : typeof item?.meaning === "string" ? item.meaning.trim().slice(0, 160) : "",
   })).filter((item) => item.word);
   const scenarioData = typeof scenario === "string" ? scenario.slice(0, 80) : "everyday German conversation";

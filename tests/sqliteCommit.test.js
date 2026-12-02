@@ -131,6 +131,41 @@ test('SQLite saves acknowledge transaction commit and discard a failed in-memory
     assert.equal(JSON.parse(await storage.get(scopedKey)).value, 'browser text');
     assert.equal(JSON.parse(await storage.get('__legacy_import_recovery__:user-a:recovery_1')).records['practice-draft'].localRaw, localRaw);
     assert.throws(() => storage.compareAndSetBatch({ checks: [{ key: 'x', expected: undefined }, { key: 'x', expected: undefined }], writes: [{ key: 'x', value: 'value' }] }), /Invalid batch check/);
+
+    // Cancel after IndexedDB has accepted put(), but before its transaction commits.
+    autoCommit = false;
+    const controller = new AbortController();
+    const changed = Object.assign(new Error('learner edited during save'), { name: 'StateChangedError' });
+    const staleCandidate = storage.set('target', 'stale enrichment', { signal: controller.signal });
+    while (!pending) await nextTurn();
+    controller.abort(changed);
+    await assert.rejects(staleCandidate, (error) => error === changed);
+    pending = null;
+    assert.equal(await storage.get('target'), 'imported', 'aborted candidate never replaced durable state');
+    autoCommit = true;
+    await storage.set('target', 'new learner note');
+
+    autoCommit = false;
+    const failedRetry = storage.set('target', 'rebased enrichment');
+    while (!pending) await nextTurn();
+    pending.tx.error = new Error('disk full on retry');
+    pending.tx.onabort(); pending = null;
+    await assert.rejects(failedRetry, /disk full on retry/);
+    assert.equal(await storage.get('target'), 'new learner note', 'retry failure retains the saved concurrent edit');
+
+    const batchController = new AbortController();
+    const staleBatch = storage.compareAndSetBatch({
+      checks: [{ key: 'target', expected: 'new learner note' }],
+      writes: [{ key: 'target', value: 'stale versioned candidate' }],
+    }, { signal: batchController.signal });
+    while (!pending) await nextTurn();
+    batchController.abort(changed);
+    await assert.rejects(staleBatch, (error) => error === changed);
+    pending = null;
+    assert.equal(await storage.get('target'), 'new learner note');
+    const writesBeforeCancelled = writes;
+    await assert.rejects(storage.set('target', 'already cancelled', { signal: controller.signal }), (error) => error === changed);
+    assert.equal(writes, writesBeforeCancelled);
   } finally {
     delete globalThis.indexedDB;
   }

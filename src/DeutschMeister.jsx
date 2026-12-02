@@ -25,7 +25,6 @@ import {
   X,
 } from "lucide-react";
 import "./styles.css";
-import { FREQUENCY_WORDS } from "./frequencyWords";
 import { createSqliteStorage, exportToSqlite, importFromSqlite } from "./sqliteStorage";
 import { bindCloudSession, createCloudBackedStorage, getCloudStorageStatus, setCloudStorageUser, subscribeCloudStorageStatus } from "./cloudStorage";
 import { isSupabaseConfigured, supabase } from "./supabaseClient";
@@ -58,11 +57,23 @@ import ExperimentalLegacyImport from "./ExperimentalLegacyImport";
 import { stageLegacyImport } from "./legacyImportService";
 import { updateGrammarTopicSession } from "./grammarSession";
 import { validateSentenceAnalysis } from "./sentenceAnalysis";
-import { mergeVocabEnrichment } from "./vocabEnrichment";
+import { normalizeCompound } from "./vocabEnrichment";
+import { enrichSavedVocabulary } from "./vocabEnrichmentRun";
+import { persistLatestState } from "./persistLatestState";
 import { orderAndFilterTexts } from "./textLibrary";
 import { buildDailyStoryPrompt, chooseOfflineDailyStory, dailyStoryTheme, findDailyStory, mergeBuiltInStories, selectDailyStoryWords } from "./dailyStory";
 import { buildPracticeTurnMessages } from "./practiceConversation.js";
 import TextPagination from "./TextPagination";
+
+const loadFrequencyWords = () => import("./frequencyWords");
+const LazyVocabularyPacks = React.lazy(async () => {
+  const { FREQUENCY_WORDS } = await loadFrequencyWords();
+  return { default: (props) => <VocabularyPacks {...props} frequencyWords={FREQUENCY_WORDS} /> };
+});
+const LazyFrequencyDeck = React.lazy(async () => {
+  const { FREQUENCY_WORDS } = await loadFrequencyWords();
+  return { default: (props) => <FrequencyDeck {...props} frequencyWords={FREQUENCY_WORDS} /> };
+});
 
 const VocabularyAdventure = React.lazy(() => import("./VocabularyAdventure"));
 const Practice = React.lazy(() => import("./Practice"));
@@ -285,6 +296,14 @@ function mergeVocabEntries(primary, duplicate) {
     wordFamily,
     tags,
   });
+}
+
+function mergeLookupIntoExisting(existing, candidate) {
+  const merged = mergeVocabEntries(existing, candidate);
+  for (const key of ["id", "note", "srsDue", "srsInterval", "srsEase", "srsReps", "srsLapses", "srsLastReviewed", "srsLastRating", "reviewHistory", "exampleStatus", "contexts"]) {
+    if (key in existing) merged[key] = existing[key];
+  }
+  return merged;
 }
 
 const mergeVocabWords = (words = []) => {
@@ -1030,12 +1049,12 @@ function mergeDangerItems(current = [], incoming = []) {
   return Array.from(byPattern.values()).sort((a, b) => (b.hits || 0) - (a.hits || 0));
 }
 
-const sqlite = createSqliteStorage(FREQUENCY_WORDS);
-const freshBrowserStorage = { get: (key) => createSqliteStorage(FREQUENCY_WORDS).get(key) };
+const sqlite = createSqliteStorage();
+const freshBrowserStorage = { get: (key) => createSqliteStorage().get(key) };
 const baseStorage = createCloudBackedStorage(sqlite);
 const StorageContext = React.createContext(null);
 const experimentalSync = useIsolatedVersionedSync({ development: import.meta.env.DEV, requested: import.meta.env.VITE_EXPERIMENTAL_VERSIONED_SYNC, supabaseUrl: import.meta.env.VITE_SUPABASE_URL });
-const isolatedSqlite = experimentalSync ? createSqliteStorage(FREQUENCY_WORDS, { databaseName: "deutsch-meister-versioned-test", migrateLegacy: false }) : null;
+const isolatedSqlite = experimentalSync ? createSqliteStorage([], { databaseName: "deutsch-meister-versioned-test", migrateLegacy: false }) : null;
 
 function BoundStorage({ children, accountLabel, accountId }) {
   const [storageError, setStorageError] = useState(false);
@@ -1063,7 +1082,16 @@ function BoundStorage({ children, accountLabel, accountId }) {
 
 function useStoredState(key, initialValue) {
   const storage = React.useContext(StorageContext);
-  const [value, setValue] = useState(initialValue);
+  const [value, setRenderedValue] = useState(initialValue);
+  const currentValue = useRef(value);
+  const valueListeners = useRef(new Set());
+  const setValue = React.useCallback((update) => {
+    const next = typeof update === "function" ? update(currentValue.current) : update;
+    if (next === currentValue.current) return;
+    currentValue.current = next;
+    valueListeners.current.forEach((listener) => listener());
+    setRenderedValue(next);
+  }, []);
   const [loaded, setLoaded] = useState(false);
   const hydrated = useRef(false);
   const savedValue = useRef({ present: false, value: undefined });
@@ -1085,15 +1113,24 @@ function useStoredState(key, initialValue) {
   useEffect(() => {
     if (!loaded) return;
     if (!hydrated.current) { hydrated.current = true; return; }
+    if (value !== currentValue.current) return;
     if (savedValue.current.present && savedValue.current.value === value) { savedValue.current.present = false; return; }
     storage.set(key, value).catch(() => {});
   }, [key, value, loaded]);
 
-  const persistLocally = async (nextValue) => {
-    await storage.setWithLocalAck(key, nextValue);
-    savedValue.current = { present: true, value: nextValue };
-    setValue(nextValue);
-  };
+  const persistLocally = (update) => persistLatestState({
+    update,
+    getCurrent: () => currentValue.current,
+    subscribe: (listener) => {
+      valueListeners.current.add(listener);
+      return () => valueListeners.current.delete(listener);
+    },
+    persist: (next, options) => storage.setWithLocalAck(key, next, options),
+    commit: (next) => {
+      savedValue.current = { present: true, value: next };
+      setValue(next);
+    },
+  });
   return [value, setValue, loaded, persistLocally];
 }
 
@@ -1383,13 +1420,15 @@ function App() {
   const [blockData, setBlockData, blockDataLoaded] = useStoredState("daily-blocks", {});
   const [ankiLog, setAnkiLog] = useStoredState("anki-log", {});
   const [grammarProgress, setGrammarProgress, grammarProgressLoaded] = useStoredState("grammar-progress", { currentTopic: 0, completedTopics: [] });
-  const [vocabWords, setVocabWords, vocabWordsLoaded] = useStoredState("vocab-words", seedVocab);
+  const [vocabWords, setVocabWords, vocabWordsLoaded, persistVocabWords] = useStoredState("vocab-words", seedVocab);
+  const vocabWordsRef = useRef(vocabWords);
+  vocabWordsRef.current = vocabWords;
   const [adventureProgress, setAdventureProgress, adventureProgressLoaded] = useStoredState("frequency-adventure-progress", createAdventureProgress());
   const [adventureSession, setAdventureSession] = useStoredState("frequency-adventure-session", null);
   const [speakingLog, setSpeakingLog] = useStoredState("speaking-log", {});
   const [storyProgress, setStoryProgress, storyProgressLoaded] = useStoredState("story-progress", {});
   const [chatHistory, setChatHistory] = useStoredState("chat-history", []);
-  const [practiceMessages, setPracticeMessages, practiceMessagesLoaded] = useStoredState("practice-messages", []);
+  const [practiceMessages, setPracticeMessages, practiceMessagesLoaded, persistPracticeMessages] = useStoredState("practice-messages", []);
   const [practiceScenario, setPracticeScenario, practiceScenarioLoaded] = useStoredState("practice-scenario", null);
   const [practiceDraft, setPracticeDraft, practiceDraftLoaded] = useStoredState("practice-draft", "");
   const [savedSentences, setSavedSentences, savedSentencesLoaded] = useStoredState("saved-sentences", []);
@@ -1400,7 +1439,7 @@ function App() {
   const [grammarSession, setGrammarSession, grammarSessionLoaded, persistGrammarSession] = useStoredState("grammar-session", {});
   const [timerState, setTimerState] = useStoredState("daily-timers", {});
   const [thinkState, setThinkState, thinkStateLoaded] = useStoredState("think-state", {});
-  const [storedStories, setStoredStories, storedStoriesLoaded] = useStoredState("stories-list", staticStories);
+  const [storedStories, setStoredStories, storedStoriesLoaded, persistStoredStories] = useStoredState("stories-list", staticStories);
   const [storySession, setStorySession, storySessionLoaded] = useStoredState("story-session", {});
   const dailyStoryRequest = useRef(false);
   const appMounted = useRef(true);
@@ -1462,7 +1501,8 @@ function App() {
         requestedWords,
         cover: "from-teal-100 to-emerald-100",
       };
-      setStoredStories((current) => findDailyStory(current, todayKey) ? current : [story, ...current]);
+      await persistStoredStories((current) => findDailyStory(current, todayKey) ? current : [story, ...current]);
+      if (!appMounted.current) return;
       setStorySession((current) => ({ ...current, dailyPreparation: { date: todayKey, status: "ready", storyId: story.id, error: "" } }));
     } catch (failure) {
       if (appMounted.current) setStorySession((current) => ({
@@ -1473,6 +1513,12 @@ function App() {
       dailyStoryRequest.current = false;
     }
   };
+
+  useEffect(() => {
+    if (storySessionLoaded && !dailyStoryRequest.current && storySession.dailyPreparation?.date === todayKey && storySession.dailyPreparation.status === "preparing") {
+      setStorySession((current) => ({ ...current, dailyPreparation: { date: todayKey, status: "failed", error: "Story preparation was interrupted. Retry when ready." } }));
+    }
+  }, [storySessionLoaded]);
 
   useEffect(() => {
     void prepareDailyStory();
@@ -1573,6 +1619,8 @@ function App() {
     setGrammarProgress,
     vocabWords,
     setVocabWords,
+    persistVocabWords,
+    getVocabWords: () => vocabWordsRef.current,
     speakingLog,
     setSpeakingLog,
     storyProgress,
@@ -1649,7 +1697,7 @@ function App() {
             {(activeTab === "Vocab" || activeTab === "Words") && (vocabDataReady ? <Vocab {...props} /> : <p role="status">Loading vocabulary…</p>)}
             {activeTab === "VocabTop1000" && (vocabDataReady ? <Vocab {...props} initialView="top1000" /> : <p role="status">Loading vocabulary…</p>)}
             {activeTab === "Review" && (vocabDataReady ? <Vocab {...props} reviewPage /> : <p role="status">Loading review…</p>)}
-            {activeTab === "Practice" && (practiceDataReady ? <React.Suspense fallback={<p role="status">Loading practice activities…</p>}><Practice apiKey={apiKey} aiAvailable={Boolean(apiKey && apiKey !== "offline-mode" && (apiKey !== "platform-mode" || (HOSTED_AI_ENABLED && syncStatus.connected)))} talkComplete={Boolean(blockData[todayKey]?.chat)} onCompleteTalk={markTalkDone} onNavigate={changeTab} vocabWords={vocabWords} setVocabWords={setVocabWords} savedSentences={savedSentences} setSavedSentences={setSavedSentences} grammarLessons={grammarLessons} setGrammarLessons={setGrammarLessons} practiceMessages={practiceMessages} setPracticeMessages={setPracticeMessages} practiceScenario={practiceScenario} setPracticeScenario={setPracticeScenario} practiceDraft={practiceDraft} setPracticeDraft={setPracticeDraft} onAskLena={generatePracticeTurn} /></React.Suspense> : <p role="status">Loading practice…</p>)}
+            {activeTab === "Practice" && (practiceDataReady ? <React.Suspense fallback={<p role="status">Loading practice activities…</p>}><Practice apiKey={apiKey} aiAvailable={Boolean(apiKey && apiKey !== "offline-mode" && (apiKey !== "platform-mode" || (HOSTED_AI_ENABLED && syncStatus.connected)))} talkComplete={Boolean(blockData[todayKey]?.chat)} onCompleteTalk={markTalkDone} onNavigate={changeTab} vocabWords={vocabWords} setVocabWords={setVocabWords} savedSentences={savedSentences} setSavedSentences={setSavedSentences} grammarLessons={grammarLessons} setGrammarLessons={setGrammarLessons} practiceMessages={practiceMessages} setPracticeMessages={setPracticeMessages} persistPracticeMessages={persistPracticeMessages} practiceScenario={practiceScenario} setPracticeScenario={setPracticeScenario} practiceDraft={practiceDraft} setPracticeDraft={setPracticeDraft} onAskLena={generatePracticeTurn} /></React.Suspense> : <p role="status">Loading practice…</p>)}
             {activeTab === "Lessons" && (grammarLessonsLoaded ? <React.Suspense fallback={<p role="status">Loading lessons…</p>}><GrammarLessonsPage lessons={grammarLessons} onNavigate={changeTab} /></React.Suspense> : <p role="status">Loading lessons…</p>)}
             {activeTab === "Phrases" && <Phrases vocabWords={vocabWords} setVocabWords={setVocabWords} />}
             {activeTab === "Think" && <Think {...props} />}
@@ -3048,6 +3096,7 @@ async function fetchVocabEntry(apiKey, rawWord, savedContext = "") {
   "formYouMet": "exact form the learner entered when it differs from the lemma, otherwise empty",
   "formYouMetLabel": "grammatical form such as past tense or participle, otherwise empty",
   "forms": {"Present": "", "Past": "", "Perfect": "", "Separable": "", "Regularity": ""},
+  "compoundBreakdown": {"parts": [{"form": "written component including any linking element", "meaning": "meaning in this compound"}], "explanation": "brief relationship between components"},
   "memoryTip": "A short memory cue tied to the example and meaning. Prefer a genuinely accurate word-part explanation or a real cognate. Never invent etymology or force an English sound-alike. If no reliable linguistic cue is available, give a simple imaginary scene and clearly say it is a memory cue, not the word's origin. Do not leave this field empty.",
   "contexts": [
     { "sentence": "...", "translation": "...", "register": "casual" },
@@ -3061,7 +3110,7 @@ async function fetchVocabEntry(apiKey, rawWord, savedContext = "") {
     { "word": "...", "type": "noun/verb/adj", "translation": "..." }
   ]
 }
-If the input is English, translate it to the most useful natural German B1 equivalent and put that German result in "word". Do not put the English input in "word". Sentences must be German and B1-appropriate. Collocations: top 5 most common. Word family: 3-5 related forms. For memoryTip, do not invent etymology, word splitting, cognates, or English sound-alikes. Use accurate morphology only when you know it is correct; otherwise give a simple imaginary scene tied to the example and meaning, clearly labeled as a memory cue and not the word's origin. Always provide a cue.`;
+For a transparent German compound only, provide at least two accurate written components and their meanings. Explain linking elements and the head noun where applicable. Return null for compoundBreakdown if unsure, non-compound, or an inflected form cannot be analyzed reliably; never invent etymology. If the input is English, translate it to the most useful natural German B1 equivalent and put that German result in "word". Do not put the English input in "word". Sentences must be German and B1-appropriate. Collocations: top 5 most common. Word family: 3-5 related forms. For memoryTip, do not invent etymology, word splitting, cognates, or English sound-alikes. Use accurate morphology only when you know it is correct; otherwise give a simple imaginary scene tied to the example and meaning, clearly labeled as a memory cue and not the word's origin. Always provide a cue.`;
   const text = await callOpenAI(apiKey, [{ role: "system", content: systemPrompt }, { role: "user", content: savedContext ? `Word: ${rawWord}\nSaved meaning and context: ${savedContext}\nAnalyze this word in that sense.` : rawWord }]);
   const parsed = parseJsonResponse(text);
   return normalizeVocabWord({
@@ -3079,6 +3128,7 @@ If the input is English, translate it to the most useful natural German B1 equiv
     forms: parsed.forms || null,
     sourceContext: rawWord,
     memoryTip: parsed.memoryTip || parsed.mnemonic || "",
+    compoundBreakdown: normalizeCompound(parsed.compoundBreakdown),
     contexts: parsed.contexts,
     collocations: parsed.collocations,
     wordFamily: parsed.wordFamily,
@@ -3228,8 +3278,12 @@ function QuickVocabModal({ open, onClose, onReview = () => {}, apiKey, vocabWord
   const saveWordEntry = (raw) => {
     const candidate = normalizeVocabWord({ ...raw, id: raw.id && !String(raw.id).startsWith("draft-") ? raw.id : `${Date.now()}`, addedAt: raw.addedAt || todayKey, srsDue: raw.srsDue || todayKey });
     const existing = vocabWords.find((item) => vocabKey(item.word) === vocabKey(candidate.word));
-    const saved = existing ? mergeVocabEntries(candidate, existing) : candidate;
-    setVocabWords((current) => mergeVocabWords([saved, ...current]));
+    const saved = existing ? mergeLookupIntoExisting(existing, candidate) : candidate;
+    setVocabWords((current) => {
+      const latest = current.find((entry) => vocabKey(entry.word) === vocabKey(candidate.word));
+      const updated = latest ? mergeLookupIntoExisting(latest, candidate) : candidate;
+      return mergeVocabWords([updated, ...current.filter((entry) => vocabKey(entry.word) !== vocabKey(candidate.word))]);
+    });
     setPreview({ ...saved, saved: true });
   };
 
@@ -3361,7 +3415,7 @@ function QuickVocabModal({ open, onClose, onReview = () => {}, apiKey, vocabWord
           </motion.div>
         </motion.div>
         {preview?.saved && <WordDetail
-          word={preview}
+          word={vocabWords.find((item) => vocabKey(item.word) === vocabKey(preview.word)) || preview}
           notice="Saved to Words."
           allWords={vocabWords}
           onClose={() => setPreview(null)}
@@ -3580,7 +3634,7 @@ function TypingDots() {
   );
 }
 
-function Vocab({ apiKey, vocabWords, setVocabWords, setActiveTab, reviewPage = false, initialView = "vault", savedSentences = [], setSavedSentences = () => {}, sentenceExplanations = [], onExplainSentence = () => {}, keptExamples = [], setKeptExamples = () => {} }) {
+function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabWords, setActiveTab, reviewPage = false, initialView = "vault", savedSentences = [], setSavedSentences = () => {}, sentenceExplanations = [], onExplainSentence = () => {}, keptExamples = [], setKeptExamples = () => {} }) {
   const [query, setQuery] = useState("");
   const [showAllTexts, setShowAllTexts] = useState(false);
   const [textQuery, setTextQuery] = useState("");
@@ -3596,6 +3650,7 @@ function Vocab({ apiKey, vocabWords, setVocabWords, setActiveTab, reviewPage = f
   const [enriching, setEnriching] = useState(false);
   const enrichmentRunning = useRef(false);
   const enrichmentStop = useRef(false);
+  const enrichmentCache = useRef(new Map());
   const [draft, setDraft] = useState(null);
   const [savedDrafts, setSavedDrafts] = useState([]);
   const [activeView, setActiveView] = useState(initialView);
@@ -3617,7 +3672,7 @@ function Vocab({ apiKey, vocabWords, setVocabWords, setActiveTab, reviewPage = f
   const textPageCount = Math.max(1, Math.ceil(matchingTexts.length / 10));
   const currentTextPage = Math.min(textPage, textPageCount);
   const visibleTexts = showAllTexts ? matchingTexts.slice((currentTextPage - 1) * 10, currentTextPage * 10) : recentTexts.slice(0, 5);
-  const remainingEnrichment = words.filter((item) => item.enrichmentVersion !== 1);
+  const remainingEnrichment = words.filter((item) => item.enrichmentVersion !== 2);
   useEffect(() => () => { enrichmentStop.current = true; }, []);
   const enrichSavedWords = async () => {
     if (enrichmentRunning.current) return;
@@ -3625,20 +3680,19 @@ function Vocab({ apiKey, vocabWords, setVocabWords, setActiveTab, reviewPage = f
     enrichmentRunning.current = true;
     enrichmentStop.current = false;
     setEnriching(true);
-    let completed = 0;
     try {
-      for (const item of remainingEnrichment) {
-        if (enrichmentStop.current) break;
-        setEnrichmentStatus(`Updating ${item.word} (${completed + 1} of ${remainingEnrichment.length})…`);
-        const generated = await fetchVocabEntry(apiKey, item.word, [item.translation, item.sourceContext].filter(Boolean).join(" — "));
-        if (enrichmentStop.current) break;
-        mergeVocabEnrichment(item, generated);
-        setVocabWords((current) => current.map((entry) => entry.id === item.id ? mergeVocabEnrichment(entry, generated) : entry));
-        completed += 1;
-      }
-      setEnrichmentStatus(enrichmentStop.current ? `Stopped after ${completed} words. You can continue later.` : `Updated ${completed} words. AI-generated details can contain mistakes.`);
-    } catch (failure) {
-      setEnrichmentStatus(`Stopped after ${completed} words: ${failure.message || "Could not update this word."} You can retry the remaining words.`);
+      const result = await enrichSavedVocabulary({
+        targets: remainingEnrichment,
+        getWords: getVocabWords,
+        fetchEntry: (item) => fetchVocabEntry(apiKey, item.word, [item.translation, item.sourceContext].filter(Boolean).join(" — ")),
+        persistWords: persistVocabWords,
+        shouldStop: () => enrichmentStop.current,
+        cache: enrichmentCache.current,
+        onProgress: (item, result) => setEnrichmentStatus(`Updating ${item.word} (${result.completed + result.skipped + 1} of ${remainingEnrichment.length})…`),
+      });
+      setEnrichmentStatus(`Saved details for ${result.completed} words locally.`
+        + (result.error ? ` Stopped: ${result.error} Retry the remaining words; already prepared details will be reused while this page stays open.` : result.stopped ? " Stopped. You can continue later." : " AI-generated details can contain mistakes.")
+        + (result.skipped ? ` ${result.skipped} changed, duplicate or incomplete entries were skipped and can be reviewed or retried.` : ""));
     } finally {
       enrichmentRunning.current = false;
       setEnriching(false);
@@ -3747,8 +3801,13 @@ function Vocab({ apiKey, vocabWords, setVocabWords, setActiveTab, reviewPage = f
   const saveAndOpenWord = (raw, notice = "Saved to Words.") => {
     const candidate = normalizeVocabWord({ ...raw, id: raw.id && !String(raw.id).startsWith("draft-") ? raw.id : `${Date.now()}`, addedAt: raw.addedAt || todayKey, srsDue: raw.srsDue || todayKey });
     const existing = words.find((item) => vocabKey(item.word) === vocabKey(candidate.word));
-    const saved = existing ? mergeVocabEntries(candidate, existing) : candidate;
-    setVocabWords((current) => mergeVocabWords([saved, ...migrateVocabWords(current)]));
+    const saved = existing ? mergeLookupIntoExisting(existing, candidate) : candidate;
+    setVocabWords((current) => {
+      const latest = migrateVocabWords(current);
+      const match = latest.find((entry) => vocabKey(entry.word) === vocabKey(candidate.word));
+      const updated = match ? mergeLookupIntoExisting(match, candidate) : candidate;
+      return mergeVocabWords([updated, ...latest.filter((entry) => vocabKey(entry.word) !== vocabKey(candidate.word))]);
+    });
     setDetailWord(saved);
     setDetailNotice(notice);
     setDraft(null);
@@ -3906,9 +3965,9 @@ function Vocab({ apiKey, vocabWords, setVocabWords, setActiveTab, reviewPage = f
       </section>}
 
       {activeView === "packs" ? (
-        <VocabularyPacks vocabWords={words} setVocabWords={setVocabWords} />
+        <React.Suspense fallback={<p role="status">Loading words…</p>}><LazyVocabularyPacks vocabWords={words} setVocabWords={setVocabWords} /></React.Suspense>
       ) : activeView === "top1000" ? (
-        <FrequencyDeck vocabWords={words} setVocabWords={setVocabWords} />
+        <React.Suspense fallback={<p role="status">Loading words…</p>}><LazyFrequencyDeck vocabWords={words} setVocabWords={setVocabWords} /></React.Suspense>
       ) : activeView === "lab" ? (
         <SentenceLab apiKey={apiKey} vocabWords={words} setVocabWords={setVocabWords} />
       ) : (
@@ -3977,12 +4036,12 @@ function Vocab({ apiKey, vocabWords, setVocabWords, setActiveTab, reviewPage = f
       )}
       {detailWord && (
         <WordDetail
-          word={detailWord}
+          word={words.find((item) => vocabKey(item.word) === vocabKey(detailWord.word)) || detailWord}
           notice={detailNotice}
           allWords={words}
           onClose={() => { setDetailWord(null); setDetailNotice(""); }}
           onUpdate={(next) => {
-            setVocabWords(words.map((item) => item.id === next.id ? normalizeVocabWord(next) : item));
+            setVocabWords((current) => current.map((item) => item.id === next.id ? normalizeVocabWord(next) : item));
             setDetailWord(normalizeVocabWord(next));
           }}
           onQuickAdd={(entry) => setVocabWords((current) => mergeVocabWords([normalizeVocabWord(entry), ...migrateVocabWords(current)]))}
@@ -4050,11 +4109,11 @@ const freqToEntry = (item, index) => normalizeVocabWord({
 });
 
 // Adapted from 21st.dev Card Tabs by uiable (demo 29314) for the existing app's data and controls.
-function VocabularyPacks({ vocabWords, setVocabWords }) {
+function VocabularyPacks({ vocabWords, setVocabWords, frequencyWords }) {
   const [openPack, setOpenPack] = useState(null);
   const [notice, setNotice] = useState("");
   const saved = new Set(vocabWords.map((word) => vocabKey(word.word || "")));
-  const records = new Map(FREQUENCY_WORDS.map((word, index) => [word.w, { word, index }]));
+  const records = new Map(frequencyWords.map((word, index) => [word.w, { word, index }]));
 
   const addWords = (pack, entries) => {
     const requested = entries.map(({ word, index }) => ({ ...freqToEntry(word, index), id: `pack-${pack.id}-${index}-${Date.now()}` }));
@@ -4089,7 +4148,7 @@ function VocabularyPacks({ vocabWords, setVocabWords }) {
   </section>;
 }
 
-function FrequencyDeck({ vocabWords, setVocabWords }) {
+function FrequencyDeck({ vocabWords, setVocabWords, frequencyWords }) {
   const [known, setKnown] = useStoredState("freq-known", {});
   const [knownReviewProgress, setKnownReviewProgress] = useStoredState("freq-review-progress", {});
   const [knownQuiz, setKnownQuiz] = useState(null);
@@ -4099,13 +4158,13 @@ function FrequencyDeck({ vocabWords, setVocabWords }) {
   const vaultKeys = new Set(vocabWords.map((w) => vocabKey(w.word || "")));
   const inVault = (item) => vaultKeys.has(vocabKey(item.w));
   const isKnown = (item, i) => Boolean(known[i]) || inVault(item);
-  const knownCount = FREQUENCY_WORDS.reduce((acc, item, i) => acc + (isKnown(item, i) ? 1 : 0), 0);
-  const markedKnownIndices = FREQUENCY_WORDS.map((_, i) => i).filter((i) => Boolean(known[i]));
-  const dueKnownIndices = markedKnownIndices.filter((i) => !knownReviewProgress[`freq:${normalize(FREQUENCY_WORDS[i].w)}`]?.srsDue || knownReviewProgress[`freq:${normalize(FREQUENCY_WORDS[i].w)}`].srsDue <= todayKey);
-  const percent = Math.round((knownCount / FREQUENCY_WORDS.length) * 100);
+  const knownCount = frequencyWords.reduce((acc, item, i) => acc + (isKnown(item, i) ? 1 : 0), 0);
+  const markedKnownIndices = frequencyWords.map((_, i) => i).filter((i) => Boolean(known[i]));
+  const dueKnownIndices = markedKnownIndices.filter((i) => !knownReviewProgress[`freq:${normalize(frequencyWords[i].w)}`]?.srsDue || knownReviewProgress[`freq:${normalize(frequencyWords[i].w)}`].srsDue <= todayKey);
+  const percent = Math.round((knownCount / frequencyWords.length) * 100);
   const q = query.trim().toLowerCase();
   const searchResults = q
-    ? FREQUENCY_WORDS.map((item, i) => [item, i]).filter(([item]) => item.w.toLowerCase().includes(q) || item.t.toLowerCase().includes(q)).slice(0, 50)
+    ? frequencyWords.map((item, i) => [item, i]).filter(([item]) => item.w.toLowerCase().includes(q) || item.t.toLowerCase().includes(q)).slice(0, 50)
     : null;
 
   const addToVault = (item, i) => {
@@ -4115,8 +4174,8 @@ function FrequencyDeck({ vocabWords, setVocabWords }) {
 
   const addNextTwenty = () => {
     const batch = [];
-    for (let i = 0; i < FREQUENCY_WORDS.length && batch.length < 20; i += 1) {
-      if (!isKnown(FREQUENCY_WORDS[i], i)) batch.push(freqToEntry(FREQUENCY_WORDS[i], i));
+    for (let i = 0; i < frequencyWords.length && batch.length < 20; i += 1) {
+      if (!isKnown(frequencyWords[i], i)) batch.push(freqToEntry(frequencyWords[i], i));
     }
     if (!batch.length) return;
     setVocabWords((current) => mergeVocabWords([...batch, ...migrateVocabWords(current)]));
@@ -4186,10 +4245,10 @@ function FrequencyDeck({ vocabWords, setVocabWords }) {
         </div>
       ) : (
         <div className="space-y-2">
-          {Array.from({ length: Math.ceil(FREQUENCY_WORDS.length / 100) }, (_, band) => {
+          {Array.from({ length: Math.ceil(frequencyWords.length / 100) }, (_, band) => {
             const start = band * 100;
-            const end = Math.min(start + 100, FREQUENCY_WORDS.length);
-            const bandKnown = FREQUENCY_WORDS.slice(start, end).reduce((acc, item, offset) => acc + (isKnown(item, start + offset) ? 1 : 0), 0);
+            const end = Math.min(start + 100, frequencyWords.length);
+            const bandKnown = frequencyWords.slice(start, end).reduce((acc, item, offset) => acc + (isKnown(item, start + offset) ? 1 : 0), 0);
             const open = openBand === band;
             return (
               <div key={band} className={`${cardClass} overflow-hidden`}>
@@ -4200,7 +4259,7 @@ function FrequencyDeck({ vocabWords, setVocabWords }) {
                     <ChevronRight size={16} className={`transition-transform ${open ? "rotate-90" : ""}`} />
                   </span>
                 </button>
-                {open && <div className="space-y-1.5 px-3 pb-3">{FREQUENCY_WORDS.slice(start, end).map((item, offset) => renderRow(item, start + offset))}</div>}
+                {open && <div className="space-y-1.5 px-3 pb-3">{frequencyWords.slice(start, end).map((item, offset) => renderRow(item, start + offset))}</div>}
               </div>
             );
           })}
@@ -4210,7 +4269,7 @@ function FrequencyDeck({ vocabWords, setVocabWords }) {
   );
 }
 
-function KnownFrequencyQuiz({ items, progress, setProgress, onClose }) {
+function KnownFrequencyQuiz({ frequencyWords, items, progress, setProgress, onClose }) {
   const [index, setIndex] = useState(0);
   const [queue, setQueue] = useState(items);
   const [answer, setAnswer] = useState("");
@@ -4218,7 +4277,7 @@ function KnownFrequencyQuiz({ items, progress, setProgress, onClose }) {
   const [againCounts, setAgainCounts] = useState({});
   const [reviewed, setReviewed] = useState(0);
   const sourceIndex = queue[index];
-  const source = FREQUENCY_WORDS[sourceIndex];
+  const source = frequencyWords[sourceIndex];
   const key = source ? `freq:${normalize(source.w)}` : "";
   const record = source ? (progress[key] || {}) : {};
   const card = source ? {
@@ -4243,7 +4302,7 @@ function KnownFrequencyQuiz({ items, progress, setProgress, onClose }) {
       const count = againCounts[key] || 0;
       setAgainCounts((current) => ({ ...current, [key]: count + 1 }));
       const rest = queue.slice(index + 1);
-      const next = requeueMissedCard(rest.map((cardIndex) => ({ id: `freq:${normalize(FREQUENCY_WORDS[cardIndex].w)}`, cardIndex })), { id: key }, { againCount: count, maxRequeues: 1 });
+      const next = requeueMissedCard(rest.map((cardIndex) => ({ id: `freq:${normalize(frequencyWords[cardIndex].w)}`, cardIndex })), { id: key }, { againCount: count, maxRequeues: 1 });
       const nextIndices = next.map((item) => item.cardIndex).filter(Number.isInteger);
       setQueue((current) => [...current.slice(0, index + 1), ...nextIndices]);
     }
@@ -4499,6 +4558,7 @@ function WordDetail({ word, notice = "", allWords, onClose, onUpdate, onQuickAdd
         </nav>
         {wordToast && <p role="status" className="mt-3 text-sm font-semibold text-emerald-700">{wordToast}</p>}
         {detailTab === "Overview" && <section className="mt-5 space-y-4 rounded-2xl border border-[#E5E7EB] bg-white p-4"><div className="rounded-xl bg-[#f5f9f4] p-3"><h3 className="text-xs font-bold uppercase tracking-wide text-teal-600">Forms</h3>{word.forms ? <div className="mt-2 grid gap-2 sm:grid-cols-3">{Object.entries(word.forms).filter(([label]) => !/separable|regularity|reflexive/i.test(label)).slice(0, 4).map(([label, form]) => <div key={label}><p className="text-xs text-[#777580]">{label}</p><p className="font-semibold">{form}</p></div>)}</div> : word.wordType === "noun" ? <p className="mt-2 text-sm">{word.artikel ? `${word.artikel} ${word.word}` : "Article not saved"}{word.plural ? ` · plural: ${word.plural}` : ""}</p> : <p className="mt-2 text-sm text-[#6B7280]">No forms saved yet.</p>}</div>
+          {word.compoundBreakdown?.parts?.length >= 2 && <div><h3 className="text-xs font-bold uppercase tracking-wide text-teal-600">Word parts</h3><p className="mt-2 text-sm">{word.compoundBreakdown.parts.map((part) => `${part.form} (${part.meaning})`).join(" + ")}</p><p className="mt-1 text-sm text-[#6B7280]">{word.compoundBreakdown.explanation}</p><p className="mt-1 text-xs text-[#6B7280]">AI-generated analysis; check uncertain details.</p></div>}
           <div><h3 className="text-xs font-bold uppercase tracking-wide text-teal-600">Example</h3>{word.contexts?.[0]?.sentence ? <><p className="mt-2 text-sm font-medium">{word.contexts[0].sentence}</p><button onClick={() => speak(word.contexts[0].sentence, .8)} className="mt-1 text-xs font-semibold text-teal-700">Play example <Volume2 className="inline" size={13} /></button><p className="mt-1 text-sm text-[#6B7280]">{word.contexts[0].translation}</p></> : <p className="mt-2 text-sm text-[#6B7280]">No example saved yet.</p>}<button onClick={() => setDetailTab("Examples")} className="mt-2 block text-sm font-semibold text-teal-700 underline">All {(word.contexts || []).filter((context) => context.sentence).length} examples</button></div>
           <div className="rounded-xl border border-amber-200 bg-amber-50 p-3"><p className="text-xs font-bold uppercase text-amber-800">Memory tip</p><p className="mt-1 text-sm text-amber-950">{word.memoryTip || getMemoryTip(word.word, word.translation, word.contexts?.[0]?.sentence)}</p></div>
           <div className="flex flex-wrap gap-2">{(word.wordFamily || []).map((member, i) => <button key={i} onClick={() => addFamilyWord(member)} className="rounded-full border border-[#E5E7EB] bg-white px-3 py-1 text-xs font-semibold hover:bg-teal-50 hover:border-teal-300">{member.word} · {member.type}</button>)}</div>

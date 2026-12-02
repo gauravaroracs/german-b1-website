@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { archivePractice, packPracticeMessages, unpackPracticeMessages } from "./practiceHistory";
-import { validatePracticeTurn } from "./practiceConversation.js";
+import { persistPracticeTurn, validatePracticeTurn } from "./practiceConversation.js";
 import { Bookmark, Check, ChevronLeft, Send, Volume2, X } from "lucide-react";
 
 const scenarios = [
@@ -57,7 +57,7 @@ function tokenize(text, onWord) {
     : <React.Fragment key={index}>{part}</React.Fragment>));
 }
 
-export default function Practice({ apiKey, aiAvailable, talkComplete = false, onCompleteTalk, onNavigate, vocabWords, setVocabWords, savedSentences, setSavedSentences, grammarLessons, setGrammarLessons, practiceMessages, setPracticeMessages, practiceScenario, setPracticeScenario, practiceDraft, setPracticeDraft, onAskLena }) {
+export default function Practice({ apiKey, aiAvailable, talkComplete = false, onCompleteTalk, onNavigate, vocabWords, setVocabWords, savedSentences, setSavedSentences, grammarLessons, setGrammarLessons, practiceMessages, setPracticeMessages, persistPracticeMessages, practiceScenario, setPracticeScenario, practiceDraft, setPracticeDraft, onAskLena }) {
   const initialPractice = useMemo(() => unpackPracticeMessages(practiceMessages), []);
   const initialScenario = initialPractice.messages[0]?.scenario || practiceScenario || null;
   const liveConfigured = aiAvailable ?? Boolean(apiKey && apiKey !== "offline-mode");
@@ -75,6 +75,7 @@ export default function Practice({ apiKey, aiAvailable, talkComplete = false, on
   const [audioFallback, setAudioFallback] = useState(false);
   const [view, setView] = useState(initialScenario && initialPractice.messages.length ? "conversation" : "scenarios");
   const sendingRef = useRef(false);
+  const pendingReply = useRef(null);
   const requestEpoch = useRef(0);
   useEffect(() => () => { requestEpoch.current += 1; }, []);
   const chosenScenario = scenarios.find((item) => item.id === scenario);
@@ -91,6 +92,7 @@ export default function Practice({ apiKey, aiAvailable, talkComplete = false, on
   })).filter((item, index, list) => list.findIndex((other) => keyForLesson(other) === keyForLesson(item)) === index), [messages, scenario]);
 
   const chooseMode = (nextMode) => {
+    if (sendingRef.current) return;
     setMode(nextMode);
     setError("");
     if (view !== "conversation" || !messages.length) return;
@@ -118,19 +120,32 @@ export default function Practice({ apiKey, aiAvailable, talkComplete = false, on
     const input = draft.trim();
     if (!input || busy || sendingRef.current) return;
     if (mode === "legacy") { setError("Choose demo or live practice before sending this restored conversation."); return; }
-    if (mode === "live" && (!apiKey || apiKey === "offline-mode")) { setError("Live practice needs an AI connection. Your draft is still here."); return; }
+    const cached = pendingReply.current;
+    const canReuseReply = cached?.input === input && cached.messages === messages && cached.mode === mode;
+    if (!canReuseReply && mode === "live" && (!liveConfigured || typeof onAskLena !== "function")) { setError("Live practice needs an AI connection. Your draft is still here."); return; }
     sendingRef.current = true;
     const epoch = ++requestEpoch.current;
     setBusy(true); setError("");
     try {
-      const turn = mode === "demo" ? fixtureTurn(input) : validatePracticeTurn(await onAskLena(scenario, messages, input, chosenScenario?.level || "B1"));
+      const turn = canReuseReply
+        ? cached.turn
+        : mode === "demo" ? fixtureTurn(input) : validatePracticeTurn(await onAskLena(scenario, messages, input, chosenScenario?.level || "B1"));
       if (epoch !== requestEpoch.current) return;
       if (!turn) throw new Error("Lena’s reply could not be checked. Your message is safe; retry it when you’re ready.");
-      const next = [...messages, { id: `${Date.now()}-user`, role: "user", text: input }, { id: `${Date.now()}-lena`, role: "assistant", turn }];
-      setMessages(next); setPracticeMessages(packPracticeMessages(next, history)); setDraft(""); setPracticeDraft("");
+      // Retry local persistence without paying for another reply or clearing the draft early.
+      const id = cached?.turn === turn ? cached.id : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      pendingReply.current = { input, messages, mode, turn, id };
+      let next;
+      try {
+        next = await persistPracticeTurn({ messages, history, input, turn, id, persistMessages: persistPracticeMessages });
+      } catch {
+        throw new Error("Lena replied, but this conversation could not be saved locally. Your draft is still here. Retry saving without another AI request.");
+      }
+      if (epoch !== requestEpoch.current) return;
+      pendingReply.current = null;
+      setMessages(next); setDraft(""); setPracticeDraft("");
     } catch (cause) {
       if (epoch !== requestEpoch.current) return;
-      setDraft(input); setPracticeDraft(input);
       setError(cause.message || "Lena couldn’t reply. Your draft is still here.");
     } finally { if (epoch === requestEpoch.current) { sendingRef.current = false; setBusy(false); } }
   };

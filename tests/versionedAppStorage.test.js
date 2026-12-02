@@ -26,6 +26,21 @@ test('failed local edits do not trigger sync', async () => {
   await assert.rejects(app.freezeWrites(), /local write failed/);
 });
 
+test('intentional stale-state cancellation forwards the signal and does not poison conflict review', async () => {
+  let syncs = 0;
+  const controller = new AbortController();
+  const changed = Object.assign(new Error('changed'), { name: 'StateChangedError' });
+  const adapter = {
+    async getSyncState() { syncs += 1; return { pendingKeys: [], unfinished: false }; }, async sync() {},
+    async setWithLocalAck(_key, _value, options) { assert.equal(options.signal, controller.signal); throw changed; },
+  };
+  const app = createVersionedAppStorage({ adapter, local: {}, owner: 'a', isCurrentSession: () => true, keys: ['practice-draft'] });
+  await assert.rejects(app.setWithLocalAck('practice-draft', 'candidate', { signal: controller.signal }), (error) => error === changed);
+  await app.freezeWrites();
+  app.assertWritesFrozen();
+  assert.equal(syncs, 0);
+});
+
 test('conflict barrier waits for earlier writes and rejects new writes until resumed', async () => {
   let release;
   const held = new Promise((resolve) => { release = resolve; });

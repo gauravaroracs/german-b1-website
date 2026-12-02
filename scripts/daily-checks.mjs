@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { performance } from "node:perf_hooks";
+import { readGitIdentity } from "./release-preflight.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const npm = process.platform === "win32" ? "npm.cmd" : "npm";
@@ -49,6 +50,8 @@ function run(command, args) {
   };
 }
 
+const startedAt = new Date().toISOString();
+const before = readGitIdentity(root);
 const results = [];
 for (const step of steps) {
   const commandText = [step.command, ...step.args].join(" ");
@@ -68,6 +71,7 @@ for (const step of steps) {
   });
 }
 
+const after = readGitIdentity(root);
 const now = new Date();
 const berlin = new Intl.DateTimeFormat("en-CA", {
   timeZone: "Europe/Berlin",
@@ -78,7 +82,7 @@ const berlin = new Intl.DateTimeFormat("en-CA", {
   minute: "2-digit",
   second: "2-digit",
   hour12: false,
-}).format(now);
+}).format(new Date(startedAt));
 const timestamp = now.toISOString().replaceAll(":", "-").replaceAll(".", "-");
 const reportDir = join(root, "reports", "daily");
 const reportPath = join(reportDir, `daily-check-${timestamp}.md`);
@@ -88,6 +92,9 @@ const lines = [
   "",
   `- Started: ${berlin} Europe/Berlin`,
   `- Result: ${failed.length ? "NEEDS ATTENTION" : "PASS"}`,
+  `- Commit at start: ${before.commit} (${before.branch || "detached HEAD"})`,
+  `- Commit at finish: ${after.commit}`,
+  `- Candidate changes at start/finish: ${before.changed.length}/${after.changed.length}; excluded user files: ${before.excluded.length}.`,
   "- Scope: local tests, local production build and Git whitespace check only.",
   "- Data safety: no learner profile or cloud account was loaded; AI and Supabase build variables were blanked.",
   "- Publication: no push, deployment, live check or rollback was attempted.",
@@ -95,16 +102,22 @@ const lines = [
   "## Results",
 ];
 
+if (before.changed.length || after.changed.length) {
+  lines.push("", "Local checks can run on a dirty checkout, but this report cannot authorize a release. Changed paths:", "");
+  for (const path of new Set([...before.changed, ...after.changed].map((entry) => entry.path))) lines.push(`- ${JSON.stringify(path)}`);
+  lines.push("");
+}
+
 for (const result of results) {
   lines.push(`- **${result.status}** — ${result.label} (\`${result.commandText}\`, ${result.attempts.length} attempt${result.attempts.length === 1 ? "" : "s"})`);
 }
 
-for (const result of results.filter((item) => item.status !== "PASS")) {
+for (const result of results) {
   lines.push("", `## ${result.label}`, "", `Rerun with: \`${result.commandText}\``);
   for (const [index, attempt] of result.attempts.entries()) {
     lines.push("", `### Attempt ${index + 1} (${attempt.seconds}s, exit ${attempt.status ?? "unknown"})`);
     if (attempt.error) lines.push("", `Process error: ${attempt.error}`);
-    const output = tail(attempt.output, 100);
+    const output = tail(attempt.output, result.status === "PASS" ? 30 : 100);
     if (output) lines.push("", "```text", output, "```");
   }
 }
@@ -120,5 +133,8 @@ lines.push(
 await mkdir(reportDir, { recursive: true });
 await writeFile(reportPath, lines.join("\n"), "utf8");
 await writeFile(join(reportDir, "latest.md"), lines.join("\n"), "utf8");
+const evidence = JSON.stringify({ schemaVersion: 1, startedAt, finishedAt: now.toISOString(), before, after, results }, null, 2);
+await writeFile(reportPath.replace(/\.md$/, ".json"), evidence, "utf8");
+await writeFile(join(reportDir, "latest.json"), evidence, "utf8");
 console.log(`${failed.length ? "NEEDS ATTENTION" : "PASS"}: ${results.filter((item) => item.status.startsWith("PASS")).length}/${results.length} daily checks; report: ${reportPath}`);
 if (failed.length) process.exitCode = 1;

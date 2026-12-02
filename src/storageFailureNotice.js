@@ -4,7 +4,7 @@ export function withStorageFailureNotice(storage, reportFailure) {
     wrapped[method] = async (...args) => {
       try { return await storage[method](...args); }
       catch (error) {
-        if (error?.message !== "Storage session changed.") reportFailure();
+        if (error?.message !== "Storage session changed." && error?.name !== "StateChangedError") reportFailure();
         throw error;
       }
     };

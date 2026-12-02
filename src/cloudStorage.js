@@ -128,7 +128,7 @@ export function createCloudBackedStorage(localStorage) {
     }
   };
 
-  const beginMutation = (key, value, deleted) => {
+  const beginMutation = (key, value, deleted, options = {}) => {
     const owner = userId;
     const ownerRevision = userRevision;
     const scoped = Boolean(owner && !LOCAL_ONLY_KEYS.has(key));
@@ -138,12 +138,13 @@ export function createCloudBackedStorage(localStorage) {
     const writeRevision = revision(localKey);
     let blockedByPending = false;
     const localOperation = enqueueLocal(localKey, async () => {
-      if (!scoped) return deleted ? localStorage.remove(localKey) : localStorage.set(localKey, JSON.stringify(value));
+      options.signal?.throwIfAborted();
+      if (!scoped) return deleted ? localStorage.remove(localKey) : localStorage.set(localKey, JSON.stringify(value), options);
       const existing = await readLocal(localKey);
       // shortcut: an unresolved prior-session write requires review; add conflict resolution before retrying it.
       blockedByPending = Boolean(existing?.pending && !priorInFlight);
       const baseRemote = existing?.pending && Object.hasOwn(existing, "baseRemote") ? { baseRemote: existing.baseRemote } : {};
-      return localStorage.set(localKey, JSON.stringify({ pending: true, deleted, value: deleted ? null : value, ...baseRemote }));
+      return localStorage.set(localKey, JSON.stringify({ pending: true, deleted, value: deleted ? null : value, ...baseRemote }), options);
     });
     const cloudOperation = enqueueWrite(localKey, localOperation, async () => {
       if (!supabase || !scoped || owner !== userId || ownerRevision !== userRevision) return;
@@ -185,8 +186,8 @@ export function createCloudBackedStorage(localStorage) {
       return { local, remoteFound: Boolean(data), remote: data?.state_value };
     },
     async set(key, value) { return beginMutation(key, value, false).cloudOperation; },
-    async setWithLocalAck(key, value) {
-      const { localOperation, cloudOperation } = beginMutation(key, value, false);
+    async setWithLocalAck(key, value, options) {
+      const { localOperation, cloudOperation } = beginMutation(key, value, false, options);
       cloudOperation.catch(() => {});
       return localOperation;
     },

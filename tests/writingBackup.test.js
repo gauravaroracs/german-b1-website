@@ -123,3 +123,17 @@ test('SQLite backup rejects corrupt nested JSON instead of silently dropping it'
     await assert.rejects(importFromSqlite(corrupt), (error) => error.message.includes(expected));
   }
 });
+
+test('SQLite backup restores enriched vocabulary alongside learner corrections and review state', async () => {
+  const { exportToSqlite, importFromSqlite } = await storageModule();
+  const word = {
+    id: 'compound-fixture', word: 'Haustür', artikel: 'die', plural: 'Haustüren',
+    wordType: 'noun', translation: 'front door', sourceContext: 'Haustür',
+    addedAt: '2026-11-24', srsDue: '2026-12-02', srsReps: 4, srsInterval: 8,
+    note: 'My note', exampleStatus: 'learner-edited', enrichmentVersion: 2,
+    contexts: [{ sentence: 'Die Haustür ist offen.', translation: 'The front door is open.' }],
+    compoundBreakdown: { parts: [{ form: 'Haus', meaning: 'house' }, { form: 'tür', meaning: 'door' }], explanation: 'The door of a house.' },
+  };
+  const restored = await importFromSqlite(await exportToSqlite({ vocabWords: [word] }));
+  for (const [key, value] of Object.entries(word)) assert.deepEqual(restored.vocabWords[0][key], value, key);
+});

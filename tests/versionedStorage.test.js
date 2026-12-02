@@ -67,6 +67,26 @@ test('loads a revision, saves locally, sends and reconciles, including tombstone
   assert.equal(await f.create().get('practice-draft', 'empty'), 'empty');
 });
 
+test('versioned local acknowledgement cancels the atomic batch before it can create an outbox candidate', async () => {
+  const f = fixture(); const adapter = f.create();
+  await adapter.set('practice-draft', 'learner note');
+  const original = f.storage.compareAndSetBatch;
+  const controller = new AbortController();
+  let receivedSignal;
+  f.storage.compareAndSetBatch = async (batch, options) => {
+    receivedSignal = options?.signal;
+    controller.abort(new Error('changed before commit'));
+    options?.signal?.throwIfAborted();
+    return original(batch);
+  };
+  await assert.rejects(adapter.setWithLocalAck('practice-draft', 'stale enrichment', { signal: controller.signal }), /changed before commit/);
+  assert.equal(receivedSignal, controller.signal);
+  f.storage.compareAndSetBatch = original;
+  assert.equal(await adapter.get('practice-draft', ''), 'learner note');
+  await adapter.sync(['practice-draft']);
+  assert.equal(f.remote.get('user-a:practice-draft').state_value, 'learner note');
+});
+
 test('offline unknown reads fail and pending local edits survive restart and retry', async () => {
   const f = fixture(); const adapter = f.create();
   f.setOnline(false);

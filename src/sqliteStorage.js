@@ -22,14 +22,20 @@ const readSavedDatabase = async (databaseName) => {
   });
 };
 
-const saveDatabase = async (bytes, expected, databaseName) => {
+const saveDatabase = async (bytes, expected, databaseName, signal) => {
+  signal?.throwIfAborted();
   const db = await openDatabaseStore(databaseName);
+  signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(SQLITE_STORE_NAME, "readwrite");
+    const abort = () => { try { transaction.abort(); } catch {} };
+    signal?.addEventListener("abort", abort, { once: true });
+    const cleanup = () => signal?.removeEventListener("abort", abort);
     const store = transaction.objectStore(SQLITE_STORE_NAME);
     const read = store.get("main");
     let conflict;
     read.onsuccess = () => {
+      if (signal?.aborted) { abort(); return; }
       const current = read.result ? new Uint8Array(read.result) : null;
       const unchanged = current === null && expected === null || current && expected && current.length === expected.length && current.every((value, index) => value === expected[index]);
       if (!unchanged) {
@@ -39,9 +45,9 @@ const saveDatabase = async (bytes, expected, databaseName) => {
       }
       store.put(bytes, "main");
     };
-    transaction.oncomplete = () => resolve();
-    transaction.onabort = () => reject(conflict || transaction.error || read.error || new Error("Could not save learning data."));
-    transaction.onerror = () => reject(conflict || transaction.error || read.error || new Error("Could not save learning data."));
+    transaction.oncomplete = () => { cleanup(); resolve(); };
+    transaction.onabort = () => { cleanup(); reject(signal?.aborted ? signal.reason : conflict || transaction.error || read.error || new Error("Could not save learning data.")); };
+    transaction.onerror = () => { cleanup(); reject(conflict || transaction.error || read.error || new Error("Could not save learning data.")); };
   });
 };
 
@@ -115,14 +121,16 @@ export function createSqliteStorage(frequencyWords = [], { databaseName = SQLITE
     return databasePromise;
   };
 
-  const run = (callback, write = true) => {
+  const run = (callback, write = true, signal) => {
     operation = operation.catch(() => undefined).then(async () => {
+      signal?.throwIfAborted();
       const db = await getDatabase();
       try {
+        signal?.throwIfAborted();
         const result = await callback(db);
         if (write) {
           const bytes = db.export();
-          await saveDatabase(bytes, lastSavedBytes, databaseName);
+          await saveDatabase(bytes, lastSavedBytes, databaseName, signal);
           lastSavedBytes = bytes;
         }
         return result;
@@ -139,13 +147,13 @@ export function createSqliteStorage(frequencyWords = [], { databaseName = SQLITE
       const rows = db.exec("SELECT value FROM kv WHERE key = $key", { "$key": key });
       return rows[0]?.values[0]?.[0];
     }, false),
-    set: (key, value) => run((db) => {
+    set: (key, value, { signal } = {}) => run((db) => {
       const statement = db.prepare("INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)");
       statement.run([key, value]);
       statement.free();
-    }),
+    }, true, signal),
     remove: (key) => run((db) => db.run("DELETE FROM kv WHERE key = $key", { "$key": key })),
-    compareAndSetBatch: ({ checks, writes }) => {
+    compareAndSetBatch: ({ checks, writes }, { signal } = {}) => {
       if (!Array.isArray(checks) || !Array.isArray(writes) || !writes.length) throw new Error("A batch must contain checks and writes.");
       const expected = new Map();
       for (const check of checks) {
@@ -169,7 +177,7 @@ export function createSqliteStorage(frequencyWords = [], { databaseName = SQLITE
             else statement.run([key, value]);
           }
         } finally { statement.free(); }
-      });
+      }, true, signal);
     },
   };
 }

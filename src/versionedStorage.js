@@ -33,10 +33,10 @@ export function createVersionedStorage({ storage, client, owner, isCurrentSessio
     if (!isRecord(record)) throw new Error("Account record lacks a verified server revision; review local data.");
     return { raw, record };
   };
-  const writeRecord = async (key, raw, record) => {
+  const writeRecord = async (key, raw, record, options) => {
     requireSession();
     const localKey = scopedKey(owner, key);
-    await storage.compareAndSetBatch({ checks: [{ key: localKey, expected: raw }], writes: [{ key: localKey, value: JSON.stringify(record) }] });
+    await storage.compareAndSetBatch({ checks: [{ key: localKey, expected: raw }], writes: [{ key: localKey, value: JSON.stringify(record) }] }, options);
     requireSession();
   };
   const load = async (key) => {
@@ -68,13 +68,14 @@ export function createVersionedStorage({ storage, client, owner, isCurrentSessio
     const record = await load(key);
     return record.deleted ? fallback : record.value;
   });
-  const mutate = (key, value, deleted) => enqueue(key, async () => {
+  const mutate = (key, value, deleted, options = {}) => enqueue(key, async () => {
+    options.signal?.throwIfAborted();
     const mutationId = newId();
     prepareVersionedBatch("00000000-0000-0000-0000-000000000000", [{ key, expectedRevision: 0, deleted, ...(deleted ? {} : { value }) }]);
     await load(key);
     const { raw, record } = await readRaw(key);
     const next = editVersionedRecord(record, { mutationId, deleted, value });
-    await writeRecord(key, raw, next);
+    await writeRecord(key, raw, next, options);
   });
   const sync = (keys) => {
     const result = syncOperation.catch(() => {}).then(async () => {
@@ -126,5 +127,5 @@ export function createVersionedStorage({ storage, client, owner, isCurrentSessio
     if (!data || typeof data.found !== "boolean" || data.found && (!Number.isSafeInteger(data.revision) || data.revision < 1 || typeof data.deleted !== "boolean" || !Object.hasOwn(data, "state_value"))) throw new Error("Invalid account read response.");
     return { local: record, localRaw: raw, remoteFound: data.found, remote: data.found && !data.deleted ? data.state_value : null, remoteRevision: data.found ? data.revision : 0, remoteDeleted: data.found ? data.deleted : false };
   };
-  return { get, set: (key, value) => mutate(key, value, false), setWithLocalAck: (key, value) => mutate(key, value, false), remove: (key) => mutate(key, null, true), sync, getSyncState, inspectAccount };
+  return { get, set: (key, value) => mutate(key, value, false), setWithLocalAck: (key, value, options) => mutate(key, value, false, options), remove: (key) => mutate(key, null, true), sync, getSyncState, inspectAccount };
 }

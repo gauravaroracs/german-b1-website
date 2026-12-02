@@ -17,13 +17,13 @@ export function createVersionedAppStorage({ adapter, local, owner, isCurrentSess
       return result;
     });
     writes.add(operation);
-    operation.then(() => writes.delete(operation), () => { writeFailed = true; writes.delete(operation); });
+    operation.then(() => writes.delete(operation), (error) => { if (error?.name !== "StateChangedError") writeFailed = true; writes.delete(operation); });
     return operation;
   };
   const freezeWrites = async () => {
     frozen = true;
     const results = await Promise.allSettled([...writes]);
-    if (writeFailed || results.some((result) => result.status === "rejected")) { frozen = false; throw new Error("A local write failed. Save your work elsewhere and reload before resolving this conflict."); }
+    if (writeFailed || results.some((result) => result.status === "rejected" && result.reason?.name !== "StateChangedError")) { frozen = false; throw new Error("A local write failed. Save your work elsewhere and reload before resolving this conflict."); }
   };
   const assertWritesFrozen = () => {
     if (!frozen || writeFailed || writes.size) throw new Error("A local edit could not be saved. Copy it elsewhere before reloading.");
