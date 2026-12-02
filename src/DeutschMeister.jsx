@@ -252,6 +252,7 @@ function normalizeVocabWord(raw = {}) {
     srsEase: clampEase(raw.srsEase ?? raw.easeFactor ?? 2.5),
     srsReps: Number(raw.srsReps ?? raw.repetitions ?? 0),
     srsLapses: Number(raw.srsLapses ?? 0),
+    openCount: Math.max(0, Number(raw.openCount) || 0),
   };
 }
 
@@ -297,6 +298,7 @@ function mergeVocabEntries(primary, duplicate) {
     exampleStatus: a.exampleStatus === "unreviewed" ? b.exampleStatus : a.exampleStatus || b.exampleStatus,
     wordType: a.wordType || b.wordType,
     addedAt: [a.addedAt, b.addedAt].filter(Boolean).sort()[0] || "",
+    openCount: Math.max(a.openCount || 0, b.openCount || 0),
     srsDue: [a.srsDue, b.srsDue].filter(Boolean).sort()[0] || todayKey,
     srsInterval: Math.min(a.srsInterval || 1, b.srsInterval || 1),
     srsEase: Math.min(a.srsEase || 2.5, b.srsEase || 2.5),
@@ -2123,8 +2125,8 @@ function Mission({
             {(dangerList?.length ? dangerList : defaultDangerSeeds).slice(0, 8).map((item) => (
               <div key={item.id} className={`rounded-2xl border p-3 text-sm ${item.status === "mastered" ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`}>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="rounded-full bg-white px-2 py-1 text-[10px] font-bold uppercase text-[#6B7280]">{item.category}</span>
-                  <span className="text-[10px] font-bold text-[#6B7280]">{item.hits || 1} hit{Number(item.hits || 1) === 1 ? "" : "s"}</span>
+                  <span className="rounded-full bg-white px-2 py-1 text-xs font-bold uppercase text-[#6B7280]">{item.category}</span>
+                  <span className="text-xs font-bold text-[#6B7280]">{item.hits || 1} hit{Number(item.hits || 1) === 1 ? "" : "s"}</span>
                 </div>
                 <p className="mt-2 font-bold text-[#111827]">{item.pattern}</p>
                 {item.correct && <p className="mt-1 text-emerald-800">{item.correct}</p>}
@@ -2887,7 +2889,7 @@ function GrammarTopic({ topicIndex, grammarProgress, setGrammarProgress, blockDa
             )}
             {feedback[i] && <motion.p initial={{ scale: 0 }} animate={{ scale: 1 }} transition={{ type: "spring", stiffness: 360, damping: 20 }} className={`mt-2 origin-left text-sm font-medium ${feedback[i].correct ? "text-[#10B981]" : "text-[#F43F5E]"}`}>{feedback[i].correct ? "Richtig." : `Nicht ganz. Correct: ${feedback[i].answer}`}</motion.p>}
             {!feedback[i] && (
-              <button onClick={() => setHints({ ...hints, [i]: true })} className="mt-2 text-xs font-semibold text-[#9CA3AF] hover:text-[#1a73e8]">
+              <button onClick={() => setHints({ ...hints, [i]: true })} className="mt-2 text-xs font-semibold text-[#5f6368] hover:text-[#1a73e8]">
                 {hints[i] ? `Hint: ${topic.exercises[i].answer}` : "Show hint"}
               </button>
             )}
@@ -3464,7 +3466,7 @@ function VocabEntryEditor({ entry, setEntry, onSave, saveLabel = "Save" }) {
     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="mt-5 max-h-[65vh] overflow-y-auto rounded-2xl bg-[#f6f8fc] p-4">
       <div className="mb-3 flex items-center justify-between rounded-xl border border-[#E5E7EB] bg-white px-3 py-2">
         <div>
-          <p className="text-xs font-bold uppercase tracking-wide text-[#9CA3AF]">Pronunciation</p>
+          <p className="text-xs font-bold uppercase tracking-wide text-[#5f6368]">Pronunciation</p>
           <p className="text-sm font-semibold text-[#111827]">{entry.word || "Word audio"}</p>
         </div>
         <button type="button" onClick={() => speak(entry.word, 0.85)} className="rounded-full border border-[#E5E7EB] p-2 text-[#1a73e8] hover:bg-teal-50" aria-label={`Hear ${entry.word || "word"}`} title="Hear word">
@@ -3750,6 +3752,7 @@ function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabW
     .sort((a, b) => {
       if (sort === "Recently added") return (b.addedAt || "").localeCompare(a.addedAt || "");
       if (sort === "Alphabetical") return (a.word || "").localeCompare(b.word || "");
+      if (sort === "Most opened") return (Number(b.openCount) || 0) - (Number(a.openCount) || 0) || (a.word || "").localeCompare(b.word || "");
       if (sort === "Most lapsed") return (b.srsLapses || 0) - (a.srsLapses || 0);
       return strengthOf(a, todayKey) - strengthOf(b, todayKey);
     });
@@ -3819,6 +3822,12 @@ function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabW
     setError("");
     setSavedDrafts([]);
     setDraft(normalizeVocabWord({ id: `draft-${Date.now()}`, word: word.trim(), translation: "", wordType: "noun" }));
+  };
+
+  const openWord = (item) => {
+    const opened = { ...item, openCount: (Number(item.openCount) || 0) + 1, lastOpenedAt: todayKey };
+    setVocabWords((current) => current.map((entry) => entry.id === item.id ? { ...entry, openCount: (Number(entry.openCount) || 0) + 1, lastOpenedAt: todayKey } : entry));
+    setDetailWord(opened);
   };
 
   const saveAndOpenWord = (raw, notice = "Saved to Words.") => {
@@ -3922,13 +3931,13 @@ function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabW
     const sentenceCards = dueSentences.length && initialWords.length < size ? [{ ...dueSentences[0], id: `sentence:${dueSentences[0].id}`, sentenceId: dueSentences[0].id, reviewType: "sentence", word: dueSentences[0].german, translation: dueSentences[0].translation, contexts: [{ sentence: dueSentences[0].german, translation: dueSentences[0].translation }] }] : [];
     const deck = [...initialWords, ...sentenceCards, ...reviewWords.slice(initialWords.length, size - sentenceCards.length)];
     return <div className="mx-auto max-w-2xl space-y-5 pb-24">
-      <header><p className="studio-eyebrow">A LITTLE EVERY DAY</p><h2 className="mt-2 text-3xl font-semibold tracking-tight text-[#173d34]">Make your words stick.</h2><p className="mt-1 text-sm text-[#737680]">{reviewWords.length + dueSentences.length} due in this filter · {vocabWords.length} words in your library</p></header>
-      <section className={`${cardClass} space-y-4 p-5`}><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-wide text-[#737680]">Today’s session</p><p className="mt-1 text-3xl font-semibold">{deck.length} cards</p><p className="text-sm text-[#737680]">{reviewWords.length} words · {dueSentences.length ? `up to ${Math.min(1, dueSentences.length)} saved sentence` : "no saved sentences due"}</p></div><button onClick={() => setActiveTab?.("Words")} className={`${secondaryButton} py-2`}>Words</button></div>
+      <header><p className="studio-eyebrow">A LITTLE EVERY DAY</p><h2 className="mt-2 text-3xl font-semibold tracking-tight text-[#173d34]">Make your words stick.</h2><p className="mt-1 text-sm text-[#5f6368]">{reviewWords.length + dueSentences.length} due in this filter · {vocabWords.length} words in your library</p></header>
+      <section className={`${cardClass} space-y-4 p-5`}><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-wide text-[#5f6368]">Today’s session</p><p className="mt-1 text-3xl font-semibold">{deck.length} cards</p><p className="text-sm text-[#5f6368]">{reviewWords.length} words · {dueSentences.length ? `up to ${Math.min(1, dueSentences.length)} saved sentence` : "no saved sentences due"}</p></div><button onClick={() => setActiveTab?.("Words")} className={`${secondaryButton} py-2`}>Words</button></div>
         <div className="grid gap-3 sm:grid-cols-2"><label className="text-sm font-semibold">Level filter<select value={reviewLevel} onChange={(event) => setReviewLevel(event.target.value)} className="mt-1 block min-h-11 w-full rounded-xl border border-[#E5E2DC] bg-white px-3">{["All", "A1", "A2", "B1", "B2", "C1", "C2", "Unknown"].map((level) => <option key={level}>{level}</option>)}</select></label><label className="text-sm font-semibold">Session size<select value={reviewSize} onChange={(event) => setReviewSize(Number(event.target.value))} className="mt-1 block min-h-11 w-full rounded-xl border border-[#E5E2DC] bg-white px-3">{[5, 10, 20].map((sizeOption) => <option key={sizeOption} value={sizeOption}>{sizeOption} cards</option>)}</select></label></div>
-        <p className="text-xs leading-5 text-[#737680]">Saved-sentence rule: include the earliest-due sentence, up to one per session. A bookmark does not guarantee a place in the next review.</p>
+        <p className="text-xs leading-5 text-[#5f6368]">Saved-sentence rule: include the earliest-due sentence, up to one per session. A bookmark does not guarantee a place in the next review.</p>
         <button disabled={!deck.length} onClick={() => setReviewDeck(deck)} className={`${primaryButton} min-h-12 w-full disabled:cursor-not-allowed`}>{deck.length ? `Start ${deck.length}-card review` : "No cards due in this filter"}</button>
       </section>
-      <section className={`${cardClass} p-4`}><p className="text-sm font-semibold">Long-term learning</p><p className="mt-1 text-sm text-[#737680]">{words.length} saved words · ratings update your existing review schedule.</p></section>
+      <section className={`${cardClass} p-4`}><p className="text-sm font-semibold">Long-term learning</p><p className="mt-1 text-sm text-[#5f6368]">{words.length} saved words · ratings update your existing review schedule.</p></section>
     </div>;
   }
 
@@ -3972,7 +3981,7 @@ function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabW
       ) : (
         <>
         <div className="relative">
-          <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#9CA3AF]" />
+          <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#5f6368]" />
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search word, translation, or tag..." className="w-full rounded-2xl border border-[#E5E7EB] bg-white py-3 pl-10 pr-4 text-sm outline-none focus:border-[#1a73e8] focus:shadow-[0_0_0_3px_rgba(23,108,95,0.12)]" />
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -3982,7 +3991,7 @@ function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabW
           {filter === "By Tag" && <select aria-label="Filter by tag" value={tagFilter} onChange={(e) => setTagFilter(e.target.value)} className="rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 text-xs font-bold text-[#374151]"><option value="">All tagged words</option>{availableTags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}</select>}
           <button onClick={() => { setDraft(null); setSavedDrafts([]); setError(""); setModal(true); }} className="inline-flex items-center gap-1 rounded-xl bg-[#1a73e8] px-3 py-2 text-xs font-bold text-white hover:bg-[#1558c0]"><Plus size={14} /> Add word</button>
           <select aria-label="Sort words" value={sort} onChange={(e) => setSort(e.target.value)} className="ml-auto rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 text-xs font-bold text-[#374151] outline-none">
-            {["Recently added", "Weakest first", "Alphabetical"].map((option) => <option key={option}>{option}</option>)}
+            {["Recently added", "Weakest first", "Most opened", "Alphabetical"].map((option) => <option key={option}>{option}</option>)}
           </select>
         </div>
         {filtered.length > pageSize && renderPagination()}
@@ -3997,9 +4006,9 @@ function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabW
               <div className="flex-1">
                 <div className="mb-2 flex items-center gap-2">
                   {item.artikel && <span className={`inline-block rounded-full border px-2.5 py-0.5 text-xs font-bold ${articleTone(item.artikel)}`}>{item.artikel}</span>}
-                  <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-bold uppercase text-gray-700">{item.wordType}</span>
+                  <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-bold uppercase text-gray-700">{item.wordType}</span>
                 </div>
-                <h3 className="text-lg font-bold leading-tight text-[#111827]"><button onClick={() => setDetailWord(item)} className="rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500" aria-label={`Open details for ${item.artikel ? `${item.artikel} ` : ""}${item.word}`}>{item.word}</button></h3>
+                <h3 className="text-lg font-bold leading-tight text-[#111827]"><button onClick={() => openWord(item)} className="rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500" aria-label={`Open details for ${item.artikel ? `${item.artikel} ` : ""}${item.word}`}>{item.word}</button></h3>
                 <p className="mt-1 text-sm font-medium text-[#1a73e8]">{item.translation}</p>
               </div>
               <div className="flex items-center gap-1">
@@ -4013,9 +4022,9 @@ function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabW
             </div>
             <div className="my-3 h-px bg-[#F3F4F6]" />
             <p className="min-h-10 text-sm leading-relaxed text-[#374151] [display:-webkit-box] [-webkit-line-clamp:2] [-webkit-box-orient:vertical] overflow-hidden">{boldWord(item.contexts?.[0]?.sentence || "", item.word)}</p>
-            {item.contexts?.[0]?.translation && <p className="mt-1 text-xs italic leading-relaxed text-[#9CA3AF] [display:-webkit-box] [-webkit-line-clamp:2] [-webkit-box-orient:vertical] overflow-hidden">{item.contexts[0].translation}</p>}
+            {item.contexts?.[0]?.translation && <p className="mt-1 text-xs italic leading-relaxed text-[#5f6368] [display:-webkit-box] [-webkit-line-clamp:2] [-webkit-box-orient:vertical] overflow-hidden">{item.contexts[0].translation}</p>}
             <div className="mt-4 flex items-center justify-between">
-              <span className="text-[10px] font-bold uppercase tracking-wide text-[#9CA3AF]">{item.addedAt ? `Added ${item.addedAt}` : "Date unknown"}</span>
+              <span className="text-xs font-bold uppercase tracking-wide text-[#5f6368]">{item.addedAt ? `Added ${item.addedAt}` : "Date unknown"}{item.openCount ? ` · Opened ${item.openCount}×` : ""}</span>
               <span className={`dm-strength dm-status-${statusOf(item, todayKey)}`}>{STATUS_LABELS[statusOf(item, todayKey)]}<StrengthBadge word={item} today={todayKey} /></span>
             </div>
           </MotionArticle>
@@ -4052,7 +4061,7 @@ function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabW
               <button onClick={() => { setModal(false); setDraft(null); setSavedDrafts([]); setListChoice(false); setError(""); }} disabled={listBusy} className="rounded-xl p-1 hover:bg-neutral-100 disabled:opacity-50" aria-label="Close add vocabulary"><X size={18} /></button>
             </div>
             <textarea value={word} disabled={listBusy} rows={2} aria-label="Word, phrase, list, or sentence" onChange={(e) => { setWord(e.target.value); setListChoice(false); }} onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !listChoice) { e.preventDefault(); addWord(); } }} placeholder="English or German word, or German sentence" className="mt-4 w-full rounded-xl border border-[#E5E7EB] px-3 py-3 text-sm outline-none focus:shadow-[0_0_0_3px_rgba(26,115,232,0.18)]" />
-            {duplicate && <button onClick={() => { setDetailWord(duplicate); setModal(false); }} className="mt-3 rounded-xl bg-amber-50 p-3 text-left text-sm font-semibold text-amber-700">This word is already in your vault. Open existing entry.</button>}
+            {duplicate && <button onClick={() => { openWord(duplicate); setModal(false); }} className="mt-3 rounded-xl bg-amber-50 p-3 text-left text-sm font-semibold text-amber-700">This word is already in your vault. Open existing entry.</button>}
             {error && <p className="mt-3 text-sm text-[#F43F5E]">{error}</p>}
             {listChoice && <BulkWordPreview text={word} apiKey={apiKey} vocabWords={words} setVocabWords={setVocabWords} onBusyChange={setListBusy} onBack={() => setListChoice(false)} onWhole={() => saveAndOpenWord({ word: word.trim(), wordType: "phrase", translation: "", sourceContext: word.trim(), tags: ["saved as entered"] }, "Full text saved to Words.")} onExplain={() => { const original = word.trim(); setListChoice(false); setModal(false); onExplainSentence(original); }} />}
             {!draft && !listChoice && <MotionButton whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }} onClick={addWord} disabled={loading} className={`${primaryButton} mt-4 w-full`}>{loading ? <SkeletonText label="Einen Moment..." /> : "Look up word"}</MotionButton>}
@@ -4182,15 +4191,15 @@ function FrequencyDeck({ vocabWords, setVocabWords, frequencyWords }) {
     const knownFlag = isKnown(item, i);
     return (
       <div key={i} className={`flex items-center gap-3 rounded-xl border px-3 py-2 ${knownFlag ? "border-emerald-200 bg-emerald-50/60" : "border-[#E5E7EB] bg-white"}`}>
-        <span className="w-10 shrink-0 text-right text-xs font-bold text-[#9CA3AF]">#{i + 1}</span>
+        <span className="w-10 shrink-0 text-right text-xs font-bold text-[#5f6368]">#{i + 1}</span>
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-bold text-[#111827]">{item.a ? `${item.a} ` : ""}{item.w} <span className="font-medium text-[#6B7280]">— {item.t}</span></p>
-          <p className="truncate text-xs italic text-[#9CA3AF]">{item.s}</p>
+          <p className="truncate text-xs italic text-[#5f6368]">{item.s}</p>
         </div>
         <button onClick={() => speak(item.a ? `${item.a} ${item.w}` : item.w, 0.85)} className="rounded-lg p-1.5 text-[#1a73e8] hover:bg-teal-50" title="Hear it"><Volume2 size={15} /></button>
         <button
           onClick={() => setKnown((current) => ({ ...current, [i]: !current[i] }))}
-          className={`rounded-lg p-1.5 ${known[i] ? "bg-emerald-500 text-white" : "text-[#9CA3AF] hover:bg-emerald-50 hover:text-emerald-600"}`}
+          className={`rounded-lg p-1.5 ${known[i] ? "bg-emerald-500 text-white" : "text-[#5f6368] hover:bg-emerald-50 hover:text-emerald-600"}`}
           title={known[i] ? "Marked as known" : "I already know this"}
         ><Check size={15} /></button>
         <button
@@ -4226,10 +4235,10 @@ function FrequencyDeck({ vocabWords, setVocabWords, frequencyWords }) {
         <div className="mt-3 h-3 w-full overflow-hidden rounded-full bg-[#F3F4F6]">
           <div className="h-full rounded-full bg-gradient-to-r from-[#1a73e8] to-[#10B981] transition-all" style={{ width: `${Math.max(percent, 1)}%` }} />
         </div>
-        <p className="mt-2 text-xs text-[#9CA3AF]">This curated set is a useful starting point for everyday German, not a complete measure of what you can understand. Mark words you know or add them to your vault for review.</p>
+        <p className="mt-2 text-xs text-[#5f6368]">This curated set is a useful starting point for everyday German, not a complete measure of what you can understand. Mark words you know or add them to your vault for review.</p>
       </div>
       <div className="relative">
-        <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#9CA3AF]" />
+        <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#5f6368]" />
         <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search all 1000 words (German or English)..." className="w-full rounded-2xl border border-[#E5E7EB] bg-white py-3 pl-10 pr-4 text-sm outline-none focus:border-[#1a73e8] focus:shadow-[0_0_0_3px_rgba(23,108,95,0.12)]" />
       </div>
       {searchResults ? (
@@ -4528,7 +4537,7 @@ function WordDetail({ word, notice = "", allWords, onClose, onUpdate, onQuickAdd
       <div className="mx-auto max-w-4xl px-4 py-6">
         <div className="sticky top-0 z-10 -mx-4 mb-5 flex items-center justify-between border-b border-[#E5E7EB] bg-white/90 px-4 py-3 backdrop-blur">
           <button onClick={onClose} className="rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm font-semibold">Back</button>
-          <span className="dm-muted">{STATUS_LABELS[statusOf(word, todayKey)]} · strength {strengthOf(word, todayKey)}%</span>
+          <span className="dm-muted">{STATUS_LABELS[statusOf(word, todayKey)]} · strength {strengthOf(word, todayKey)}%{word.openCount ? ` · opened ${word.openCount}×` : ""}</span>
         </div>
         <header className="rounded-3xl border border-[#E5E7EB] bg-white p-5 shadow-sm">
           {notice && <p role="status" className="mb-3 text-sm font-semibold text-emerald-700">{notice}</p>}
@@ -4542,17 +4551,17 @@ function WordDetail({ word, notice = "", allWords, onClose, onUpdate, onQuickAdd
             </div></div>
             <button onClick={() => speak(word.word, 0.85)} aria-label={`Hear ${word.word}`} className="rounded-xl border border-teal-100 bg-teal-50 p-3 text-teal-700 hover:bg-teal-100"><Volume2 size={20} /></button>
           </div>
-          {word.pronunciation && <p className="mt-2 text-sm text-[#777580]">{word.pronunciation}</p>}
-          {word.formYouMet && <div className="mt-4 rounded-xl bg-[#f8faf7] p-3"><p className="text-[11px] font-bold uppercase tracking-wide text-[#85838E]">Form you met</p><p className="mt-1 font-semibold">{word.formYouMet}<span className="ml-2 text-sm font-normal text-[#777580]">{word.formYouMetLabel}</span></p></div>}
+          {word.pronunciation && <p className="mt-2 text-sm text-[#5f6368]">{word.pronunciation}</p>}
+          {word.formYouMet && <div className="mt-4 rounded-xl bg-[#f8faf7] p-3"><p className="text-xs font-bold uppercase tracking-wide text-[#5f6368]">Form you met</p><p className="mt-1 font-semibold">{word.formYouMet}<span className="ml-2 text-sm font-normal text-[#5f6368]">{word.formYouMetLabel}</span></p></div>}
         </header>
-        <section className="mt-3 rounded-3xl border border-teal-100 bg-teal-50/50 p-5"><h3 className="text-[11px] font-bold uppercase tracking-wide text-teal-600">Meaning</h3><p className="mt-2 text-lg font-semibold text-[#24222C]">{word.translation || "Meaning not available"}</p>{word.shortDefinition && <p className="mt-1 text-sm leading-6 text-[#686671]">{word.shortDefinition}</p>}</section>
+        <section className="mt-3 rounded-3xl border border-teal-100 bg-teal-50/50 p-5"><h3 className="text-xs font-bold uppercase tracking-wide text-teal-600">Meaning</h3><p className="mt-2 text-lg font-semibold text-[#24222C]">{word.translation || "Meaning not available"}</p>{word.shortDefinition && <p className="mt-1 text-sm leading-6 text-[#686671]">{word.shortDefinition}</p>}</section>
         <MySentence word={word} today={todayKey} ai={apiKey && apiKey !== "offline-mode" ? (messages) => callOpenAI(apiKey, messages) : null} saved={word.mySentences || []} onSave={(entry) => onUpdate({ ...recordMeeting(word, entry.correct === false ? "wrong" : entry.correct ? "right" : "story", todayKey), mySentences: [entry, ...(word.mySentences || [])].slice(0, 20) })} onRemove={(index) => onUpdate({ ...word, mySentences: (word.mySentences || []).filter((_, i) => i !== index) })} />
         {(addedMsg || existsMsg) && <p role="status" className={`mt-3 text-sm font-semibold ${addedMsg ? "text-emerald-700" : "text-amber-700"}`}>{addedMsg || existsMsg}</p>}
         <nav role="tablist" aria-label="Word details" className="sticky top-14 z-10 mt-5 flex gap-1 overflow-x-auto rounded-2xl border border-[#E5E7EB] bg-white p-1 shadow-sm" onKeyDown={(event) => { if (!["ArrowRight", "ArrowLeft"].includes(event.key)) return; event.preventDefault(); const tabs = ["Overview", "Grammar", "Examples", "Related", "AI", "Notes", "Progress"]; const next = (tabs.indexOf(detailTab) + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length; setDetailTab(tabs[next]); event.currentTarget.querySelectorAll('[role="tab"]')[next]?.focus(); }}>
           {["Overview", "Grammar", "Examples", "Related", "AI", "Notes", "Progress"].map((tab) => <button key={tab} type="button" role="tab" tabIndex={detailTab === tab ? 0 : -1} aria-selected={detailTab === tab} onClick={() => setDetailTab(tab)} className={`shrink-0 rounded-xl px-3 py-2.5 text-sm font-semibold ${detailTab === tab ? "bg-teal-500 text-white shadow-sm" : "text-[#6B7280] hover:bg-[#f6f8fc]"}`}>{tab}</button>)}
         </nav>
         {wordToast && <p role="status" className="mt-3 text-sm font-semibold text-emerald-700">{wordToast}</p>}
-        {detailTab === "Overview" && <section className="mt-5 space-y-4 rounded-2xl border border-[#E5E7EB] bg-white p-4"><div className="rounded-xl bg-[#f5f9f4] p-3"><h3 className="text-xs font-bold uppercase tracking-wide text-teal-600">Forms</h3>{word.forms ? <div className="mt-2 grid gap-2 sm:grid-cols-3">{Object.entries(word.forms).filter(([label]) => !/separable|regularity|reflexive/i.test(label)).slice(0, 4).map(([label, form]) => <div key={label}><p className="text-xs text-[#777580]">{label}</p><p className="font-semibold">{form}</p></div>)}</div> : word.wordType === "noun" ? <p className="mt-2 text-sm">{word.artikel ? `${word.artikel} ${word.word}` : "Article not saved"}{word.plural ? ` · plural: ${word.plural}` : ""}</p> : <p className="mt-2 text-sm text-[#6B7280]">No forms saved yet.</p>}</div>
+        {detailTab === "Overview" && <section className="mt-5 space-y-4 rounded-2xl border border-[#E5E7EB] bg-white p-4"><div className="rounded-xl bg-[#f5f9f4] p-3"><h3 className="text-xs font-bold uppercase tracking-wide text-teal-600">Forms</h3>{word.forms ? <div className="mt-2 grid gap-2 sm:grid-cols-3">{Object.entries(word.forms).filter(([label]) => !/separable|regularity|reflexive/i.test(label)).slice(0, 4).map(([label, form]) => <div key={label}><p className="text-xs text-[#5f6368]">{label}</p><p className="font-semibold">{form}</p></div>)}</div> : word.wordType === "noun" ? <p className="mt-2 text-sm">{word.artikel ? `${word.artikel} ${word.word}` : "Article not saved"}{word.plural ? ` · plural: ${word.plural}` : ""}</p> : <p className="mt-2 text-sm text-[#6B7280]">No forms saved yet.</p>}</div>
           {word.compoundBreakdown?.parts?.length >= 2 && <div><h3 className="text-xs font-bold uppercase tracking-wide text-teal-600">Word parts</h3><p className="mt-2 text-sm">{word.compoundBreakdown.parts.map((part) => `${part.form} (${part.meaning})`).join(" + ")}</p><p className="mt-1 text-sm text-[#6B7280]">{word.compoundBreakdown.explanation}</p><p className="mt-1 text-xs text-[#6B7280]">AI-generated analysis; check uncertain details.</p></div>}
           <div><h3 className="text-xs font-bold uppercase tracking-wide text-teal-600">Example</h3>{word.contexts?.[0]?.sentence ? <><p className="mt-2 text-sm font-medium">{word.contexts[0].sentence}</p><button onClick={() => speak(word.contexts[0].sentence, .8)} className="mt-1 text-xs font-semibold text-teal-700">Play example <Volume2 className="inline" size={13} /></button><p className="mt-1 text-sm text-[#6B7280]">{word.contexts[0].translation}</p></> : <p className="mt-2 text-sm text-[#6B7280]">No example saved yet.</p>}<button onClick={() => setDetailTab("Examples")} className="mt-2 block text-sm font-semibold text-teal-700 underline">All {(word.contexts || []).filter((context) => context.sentence).length} examples</button></div>
           <div className="rounded-xl border border-amber-200 bg-amber-50 p-3"><p className="text-xs font-bold uppercase text-amber-800">Memory tip</p><p className="mt-1 text-sm text-amber-950">{word.memoryTip || getMemoryTip(word.word, word.translation, word.contexts?.[0]?.sentence)}</p></div>
@@ -4775,14 +4784,14 @@ function SingleSentenceExplanation({ id, apiKey, explanations, setExplanations, 
       {!isOffline(analysis) && <p className="mt-3 text-xs text-[#6B7280]">AI explanations can contain mistakes. Check important grammar before relying on it.</p>}
       <p className="mt-5 text-lg font-medium leading-7">{analysis.meaning}</p><p className="mt-2 text-[#6B7280]">{analysis.translation}</p>
       <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-950"><p className="text-xs font-bold uppercase tracking-wide text-amber-800">Memory trick</p><p className="mt-1 text-sm leading-6">{analysis.memoryTip || getMemoryTip(original, analysis.translation || analysis.meaning || "its meaning", original)}</p></div>
-      <p className="mt-5 text-[11px] font-bold uppercase tracking-wide text-[#777580]">When it is used</p><p className="mt-2 text-sm leading-6 text-[#383641]">{analysis.whenToSay}</p>
-      <p className="mt-5 text-[11px] font-bold uppercase tracking-wide text-[#777580]">How it is built</p>
-      <div className="mt-2 overflow-hidden rounded-xl border border-[#E5E7EB]">{(analysis.chunks || []).map((chunk, index) => <div key={`${chunk.text}-${index}`} className="border-b border-[#E5E7EB] px-3 py-3 last:border-0"><p className="font-semibold">{chunk.text}<span className="ml-2 text-xs font-normal text-[#777580]">{chunk.role}</span></p><p className="mt-1 text-sm text-[#6B6873]">{chunk.gloss}</p></div>)}</div>
+      <p className="mt-5 text-xs font-bold uppercase tracking-wide text-[#5f6368]">When it is used</p><p className="mt-2 text-sm leading-6 text-[#383641]">{analysis.whenToSay}</p>
+      <p className="mt-5 text-xs font-bold uppercase tracking-wide text-[#5f6368]">How it is built</p>
+      <div className="mt-2 overflow-hidden rounded-xl border border-[#E5E7EB]">{(analysis.chunks || []).map((chunk, index) => <div key={`${chunk.text}-${index}`} className="border-b border-[#E5E7EB] px-3 py-3 last:border-0"><p className="font-semibold">{chunk.text}<span className="ml-2 text-xs font-normal text-[#5f6368]">{chunk.role}</span></p><p className="mt-1 text-sm text-[#6B6873]">{chunk.gloss}</p></div>)}</div>
       <p className="mt-3 rounded-xl bg-amber-50 p-3 text-sm leading-6 text-amber-950">Word order: {analysis.wordOrder}</p>
-      <p className="mt-5 text-[11px] font-bold uppercase tracking-wide text-[#777580]">Tap a word to look it up</p>
+      <p className="mt-5 text-xs font-bold uppercase tracking-wide text-[#5f6368]">Tap a word to look it up</p>
       <div className="mt-2 flex flex-wrap gap-1.5">{(analysis.tokens || []).map((token, index) => <button key={`${token.surface}-${index}`} onClick={() => lookupWord(token)} className="rounded-lg px-1 py-1 text-left font-semibold underline decoration-[#b7d6be] underline-offset-4 hover:bg-[#f2f5f2]">{token.surface}</button>)}</div>
       {activeToken && <div className="mt-3 rounded-2xl border border-emerald-100 bg-emerald-50 p-4"><div className="flex items-center justify-between gap-3"><h4 className="font-bold">{activeToken.artikel ? `${activeToken.artikel} ` : ""}{activeToken.lemma || activeToken.surface}</h4><button onClick={() => speak(activeToken.lemma || activeToken.surface, .85)} aria-label="Play word"><Volume2 size={17} /></button></div><p className="mt-1 text-sm text-[#6B6873]">{activeToken.pronunciation ? `${activeToken.pronunciation} · ` : ""}{activeToken.type || "word"}{activeToken.level ? ` · ${activeToken.level}` : ""}</p><p className="mt-2 text-sm">{activeToken.translation}</p><div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-950"><p className="text-xs font-bold uppercase tracking-wide text-amber-800">Memory trick</p><p className="mt-1 text-sm">{activeToken.memoryTip || getMemoryTip(activeToken.lemma || activeToken.surface, activeToken.translation || "its meaning", original)}</p></div><button disabled={Boolean(activeToken.existing)} onClick={addToken} className="mt-3 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-bold text-white disabled:bg-emerald-100 disabled:text-emerald-800">{activeToken.existing ? "Already saved" : "Add to Words"}</button></div>}
-      {(analysis.contexts || []).map((context, index) => <section key={index} className="mt-6 rounded-2xl border border-[#E5E7EB] bg-[#f8faf7] p-4"><p className="text-[11px] font-bold uppercase tracking-wide text-[#777580]">In a real sentence · example {index + 1}</p><p className="mt-2 text-base font-medium leading-7">{context.german}</p><button onClick={() => speak(context.german, .8)} aria-label="Play example" className="mt-1 rounded p-1"><Volume2 size={16} /></button><p className="text-sm text-[#6B6873]">{context.translation}</p><div className="mt-3 flex flex-wrap gap-2"><button onClick={() => keepContext(context, index)} className="rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-xs font-semibold">{keptExamples.some((item) => item.sourceKey === `${actualId}:${index}`) ? "Example kept" : "Keep this sentence"}</button><button onClick={() => askFollowUp("Can you explain the meaning and word order in this example?", index)} disabled={busyContext !== null} className="rounded-lg px-3 py-2 text-xs font-semibold text-emerald-700 underline">{busyContext === index ? "Asking Lena…" : "Ask about this example"}</button></div></section>)}
+      {(analysis.contexts || []).map((context, index) => <section key={index} className="mt-6 rounded-2xl border border-[#E5E7EB] bg-[#f8faf7] p-4"><p className="text-xs font-bold uppercase tracking-wide text-[#5f6368]">In a real sentence · example {index + 1}</p><p className="mt-2 text-base font-medium leading-7">{context.german}</p><button onClick={() => speak(context.german, .8)} aria-label="Play example" className="mt-1 rounded p-1"><Volume2 size={16} /></button><p className="text-sm text-[#6B6873]">{context.translation}</p><div className="mt-3 flex flex-wrap gap-2"><button onClick={() => keepContext(context, index)} className="rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-xs font-semibold">{keptExamples.some((item) => item.sourceKey === `${actualId}:${index}`) ? "Example kept" : "Keep this sentence"}</button><button onClick={() => askFollowUp("Can you explain the meaning and word order in this example?", index)} disabled={busyContext !== null} className="rounded-lg px-3 py-2 text-xs font-semibold text-emerald-700 underline">{busyContext === index ? "Asking Lena…" : "Ask about this example"}</button></div></section>)}
       <section className="mt-6 rounded-2xl border border-[#E5E7EB] p-4"><label className="text-sm font-semibold">Ask Lena about the original<input value={followUp} onChange={(event) => setFollowUp(event.target.value)} placeholder="What does this phrase suggest?" className="mt-2 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 py-3 text-sm outline-none" /></label><button onClick={() => askFollowUp(followUp, "original")} disabled={busyContext !== null || !followUp.trim()} className="mt-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{busyContext === "original" ? "Asking Lena…" : "Ask Lena"}</button>{followAnswer && <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-[#4B5563]">{followAnswer}</p>}<button onClick={keepOriginal} className="mt-3 block w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white">{savedSentences.some((item) => item.sourceExplanationId === actualId || item.german === original) ? "Saved for review" : "Keep this for review"}</button></section>
       {failure && <p role="alert" className="mt-4 text-sm text-amber-800">{failure}</p>}{message && <p role="status" className="mt-3 text-sm text-emerald-700">{message}</p>}
       {failure && <button onClick={generate} disabled={busy} className="mt-4 rounded-lg px-2 py-2 text-sm font-semibold text-emerald-700 underline">{busy ? "Generating…" : "Retry explanation"}</button>}
@@ -4913,7 +4922,7 @@ function Phrases({ vocabWords, setVocabWords }) {
   return (
     <div>
       <div className="relative mb-4">
-        <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#9CA3AF]" />
+        <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#5f6368]" />
         <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search phrases..." className="w-full rounded-2xl border border-[#E5E7EB] bg-white py-3 pl-10 pr-4 text-sm outline-none focus:border-[#1a73e8] focus:shadow-[0_0_0_3px_rgba(23,108,95,0.12)]" />
       </div>
       <div className="flex flex-wrap gap-2">
@@ -5439,9 +5448,9 @@ function Stories({ apiKey, grammarProgress, vocabWords, setVocabWords, storyProg
             </div>
             {tooltip && (
               <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="mt-4 inline-block rounded-2xl border border-[#E5E7EB] bg-[#f6f8fc] p-4 text-sm shadow-sm">
-                <p className="font-semibold">{tooltip.lemma || tooltip.word}{tooltip.surface && tooltip.surface !== (tooltip.lemma || tooltip.word) ? <span className="ml-2 text-xs font-normal text-[#747680]">in text: {tooltip.surface}</span> : null}</p>
+                <p className="font-semibold">{tooltip.lemma || tooltip.word}{tooltip.surface && tooltip.surface !== (tooltip.lemma || tooltip.word) ? <span className="ml-2 text-xs font-normal text-[#5f6368]">in text: {tooltip.surface}</span> : null}</p>
                 <p className="text-[#6B7280]">{tooltip.meaning || tooltip.translation}</p>
-                <p className="mt-1 text-xs text-[#747680]">{tooltip.cefrLevel || tooltip.level || (tooltip.tags || []).find((tag) => /^(A[12]|B[12]|C[12])$/.test(tag)) || "Level unknown"}</p>
+                <p className="mt-1 text-xs text-[#5f6368]">{tooltip.cefrLevel || tooltip.level || (tooltip.tags || []).find((tag) => /^(A[12]|B[12]|C[12])$/.test(tag)) || "Level unknown"}</p>
                 <button onClick={() => addStoryWord(tooltip)} disabled={Boolean(savedStoryWord || tooltip.alreadySaved)} className="mt-2 min-h-10 rounded-lg bg-[#1a73e8] px-3 text-xs font-semibold text-white disabled:bg-[#E8F3ED] disabled:text-[#286447]">{savedStoryWord || tooltip.alreadySaved ? "Already saved" : "Add to Words"}</button>
               </motion.div>
             )}
@@ -5518,7 +5527,7 @@ function renderStoryText(story, setTooltip) {
       const regex = new RegExp(`(${escaped.join("|")})`, "giu");
       return part.split(regex).map((piece, index) => (
         surfaces.some((surface) => piece.toLowerCase() === surface.toLowerCase())
-          ? <button key={`${entry.word}-${index}-${piece}`} onClick={() => setTooltip({ ...entry, lemma: entry.lemma || entry.word, surface: piece })} className="rounded bg-[#1a73e8]/10 px-1 font-semibold text-[#1a73e8]">{piece}</button>
+          ? <button key={`${entry.word}-${index}-${piece}`} onClick={() => setTooltip({ ...entry, lemma: entry.lemma || entry.word, surface: piece })} className="rounded bg-[#1a73e8]/10 px-1 font-semibold text-[#0b57d0] underline decoration-[#1a73e8]/40 underline-offset-4">{piece}</button>
           : piece
       ));
     });
