@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { PenLine, Sparkles, Trash2 } from "lucide-react";
 import { diffWords } from "./sentenceDiff.js";
 import { buildSentenceCheckPrompt, validateSentenceCheck } from "./storyRound.js";
@@ -39,8 +39,9 @@ export default function MySentence({ word, ai, saved = [], onSave, onRemove, tod
   const [notice, setNotice] = useState("");
   const label = `${word.artikel ? `${word.artikel} ` : ""}${word.word}`;
 
+  const submitRef = useRef(null);
   const submit = async (event) => {
-    event.preventDefault();
+    event?.preventDefault?.();
     const text = draft.trim();
     if (!text || checking) return;
     setNotice(""); setResult(null);
@@ -63,6 +64,15 @@ export default function MySentence({ word, ai, saved = [], onSave, onRemove, tod
     } finally { setChecking(false); }
   };
 
+  submitRef.current = submit;
+  // Auto-save: once you stop typing for 2.5s and have a real sentence (3+ words), check and save it.
+  useEffect(() => {
+    const text = draft.trim();
+    if (checking || text.split(/\s+/).length < 3) return undefined;
+    const timer = setTimeout(() => submitRef.current?.(), 2500);
+    return () => clearTimeout(timer);
+  }, [draft, checking]);
+
   return <section className="dm-card dm-card-tonal mt-3" aria-labelledby={`my-sentence-${word.id}`}>
     <div className="flex items-center gap-3"><span className="dm-icon-chip dm-chip-pink"><PenLine size={20} aria-hidden="true" /></span><div><h3 id={`my-sentence-${word.id}`} className="dm-title-sm">Mein Satz</h3><p className="dm-muted">Write your own sentence with <strong>{label}</strong>.</p></div></div>
     <form onSubmit={submit} className="mt-3 space-y-3">
@@ -70,7 +80,7 @@ export default function MySentence({ word, ai, saved = [], onSave, onRemove, tod
       <textarea id={`my-sentence-input-${word.id}`} rows={2} value={draft} onChange={(event) => { setDraft(event.target.value); setNotice(""); }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} placeholder={`Ich … ${word.word} …`} className="dm-input" />
       <div className="flex flex-wrap items-center gap-3">
         <button type="submit" disabled={!draft.trim() || checking} className="dm-btn dm-btn-filled"><Sparkles size={18} aria-hidden="true" />{checking ? "Checking…" : "Check & save"}</button>
-        <span className="dm-muted">Saved automatically.</span>
+        <span className="dm-muted">Saves by itself when you stop typing.</span>
       </div>
     </form>
     {notice && <p role="status" className="dm-banner dm-banner-info mt-3">{notice}</p>}
