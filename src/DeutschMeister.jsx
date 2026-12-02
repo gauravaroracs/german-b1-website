@@ -57,7 +57,7 @@ import ExperimentalLegacyImport from "./ExperimentalLegacyImport";
 import { stageLegacyImport } from "./legacyImportService";
 import { updateGrammarTopicSession } from "./grammarSession";
 import { validateSentenceAnalysis } from "./sentenceAnalysis";
-import { normalizeCompound } from "./vocabEnrichment";
+import { IncompleteEnrichmentError, mergeVocabEnrichment, normalizeCompound } from "./vocabEnrichment";
 import { enrichSavedVocabulary } from "./vocabEnrichmentRun";
 import { persistLatestState } from "./persistLatestState";
 import { orderAndFilterTexts } from "./textLibrary";
@@ -3137,7 +3137,7 @@ async function fetchVocabEntry(apiKey, rawWord, savedContext = "") {
 For a transparent German compound only, provide at least two accurate written components and their meanings. Explain linking elements and the head noun where applicable. Return null for compoundBreakdown if unsure, non-compound, or an inflected form cannot be analyzed reliably; never invent etymology. If the input is English, translate it to the most useful natural German B1 equivalent and put that German result in "word". Do not put the English input in "word". Sentences must be German and B1-appropriate. Collocations: top 5 most common. Word family: 3-5 related forms. For memoryTip, do not invent etymology, word splitting, cognates, or English sound-alikes. Use accurate morphology only when you know it is correct; otherwise give a simple imaginary scene tied to the example and meaning, clearly labeled as a memory cue and not the word's origin. Always provide a cue.`;
   const text = await callOpenAI(apiKey, [{ role: "system", content: systemPrompt }, { role: "user", content: savedContext ? `Word: ${rawWord}\nSaved meaning and context: ${savedContext}\nAnalyze this word in that sense.` : rawWord }]);
   const parsed = parseJsonResponse(text);
-  return normalizeVocabWord({
+  const entry = normalizeVocabWord({
     id: `${Date.now()}`,
     word: parsed.word || rawWord,
     artikel: parsed.artikel || null,
@@ -3160,6 +3160,10 @@ For a transparent German compound only, provide at least two accurate written co
     addedAt: todayKey,
     srsDue: todayKey,
   });
+  // A fresh lookup already has the full grammar, word parts and memory tip, so mark it done:
+  // the "complete saved words" backfill then never asks for it again.
+  try { return mergeVocabEnrichment(entry, entry); }
+  catch (failure) { if (failure instanceof IncompleteEnrichmentError) return entry; throw failure; }
 }
 
 async function fetchVocabEntriesFromInput(apiKey, rawInput) {
@@ -3967,7 +3971,7 @@ function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabW
         </div>
         {activeView === "vault" && (
           <div className="space-y-3">
-          {remainingEnrichment.length > 0 && <div className="rounded-2xl border border-[#d3e3fd] bg-white p-4"><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-sm font-bold">Complete your saved word details</p><p className="mt-1 text-xs text-[#5F6E6C]">Add grammar and memory tips to {remainingEnrichment.length} saved words. Each request sends the word, meaning and saved context to AI; account limits or API charges may apply. Existing notes and review progress stay intact.</p></div><button type="button" onClick={enriching ? () => { enrichmentStop.current = true; } : enrichSavedWords} className={secondaryButton}>{enriching ? "Stop update" : "Update saved words"}</button></div>{enrichmentStatus && <p role="status" className="mt-2 text-sm text-[#365C58]">{enrichmentStatus}</p>}</div>}
+          {remainingEnrichment.length > 0 && <div className="rounded-2xl border border-[#d3e3fd] bg-white p-4"><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-sm font-bold">Complete your saved word details</p><p className="mt-1 text-xs text-[#5F6E6C]">One-time update: add grammar and memory tips to the {remainingEnrichment.length} older words that don't have them yet. Each finished word is marked done and never asked again, so you can stop and continue any time. New words get all of this automatically when you search them. Each request sends the word, meaning and saved context to AI; account limits or API charges may apply.</p></div><button type="button" onClick={enriching ? () => { enrichmentStop.current = true; } : enrichSavedWords} className={secondaryButton}>{enriching ? "Stop update" : "Update saved words"}</button></div>{enrichmentStatus && <p role="status" className="mt-2 text-sm text-[#365C58]">{enrichmentStatus}</p>}</div>}
           {remainingEnrichment.length === 0 && enrichmentStatus && <p role="status" className="text-sm text-[#365C58]">{enrichmentStatus}</p>}
           <div className="rounded-2xl border border-[#d3e3fd] bg-[#eef3fd] p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs font-bold uppercase tracking-wide text-[#0b57d0]">Recently saved words</p><p className="mt-1 text-xs text-[#5F6E6C]">Choose recent or specific saved words when creating a story.</p></div><button onClick={() => setActiveTab?.("Stories")} className="min-h-10 rounded-xl px-3 text-sm font-semibold text-[#0b57d0] hover:bg-white">Open Stories →</button></div><div className="mt-3 flex flex-wrap gap-2">{words.slice(0, 5).map((item) => <span key={item.id} className="rounded-full border border-[#d3e3fd] bg-white px-3 py-1.5 text-xs font-semibold text-[#365C58]">{item.artikel ? `${item.artikel} ` : ""}{item.word}</span>)}{!words.length && <span className="text-xs text-[#6F7775]">Add a word to start this queue.</span>}</div></div>
           </div>
