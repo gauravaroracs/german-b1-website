@@ -452,3 +452,9 @@ textarea {
 /* roomier checkbox/radio rows */
 .studio-app label:has(> input[type="checkbox"]), .studio-app label:has(> input[type="radio"]) { min-height: 44px; display: flex; align-items: center; gap: .6rem; }
 .studio-app input[type="checkbox"], .studio-app input[type="radio"] { width: 24px; height: 24px; }
+
+/* "Wort hinzufügen": the most important button, so it is big and easy to hit on every screen */
+.studio-app .dm-fab { min-height: 72px !important; min-width: 72px !important; padding: 0 30px; gap: 12px; border-radius: 24px; font-size: 1.3rem; font-weight: 900; right: 20px; bottom: 96px; box-shadow: 0 8px 22px rgba(60,64,67,.35), 0 2px 6px rgba(60,64,67,.25); }
+.studio-app .dm-fab:active { transform: scale(.97); }
+@media (max-width: 480px) { .studio-app .dm-fab span { display: inline; } .studio-app .dm-fab { width: auto; padding: 0 26px; left: 16px; right: 16px; justify-content: center; } }
+@media (min-width: 900px) { .studio-app .dm-fab { right: 36px; bottom: 36px; } }

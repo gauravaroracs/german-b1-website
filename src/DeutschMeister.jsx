@@ -3215,7 +3215,7 @@ function QuickVocabButton({ onClick }) {
       className="dm-fab"
       aria-label="Add a word"
     >
-      <Plus size={22} />
+      <Plus size={30} strokeWidth={3} />
       <span>Wort hinzufügen</span>
     </MotionButton>
   );
