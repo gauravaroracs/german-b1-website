@@ -6,7 +6,7 @@ export default function TextPagination({ page, pageCount, onPageChange }) {
   const style = "rounded-lg border border-[#E5E7EB] px-3 py-2 text-xs font-semibold disabled:opacity-40";
   return <nav aria-label="Text library pages" className="mt-4 flex flex-wrap items-center gap-1">
     <button type="button" className={style} disabled={page === 1} onClick={() => onPageChange(page - 1)}>Previous</button>
-    {pages.map((item) => typeof item === "string" ? <span key={item} aria-hidden="true" className="px-1">…</span> : <button type="button" key={item} aria-label={`Page ${item}`} aria-current={item === page ? "page" : undefined} onClick={() => onPageChange(item)} className={`${style} ${item === page ? "bg-[#176c5f] text-white" : "bg-white text-[#374151]"}`}>{item}</button>)}
+    {pages.map((item) => typeof item === "string" ? <span key={item} aria-hidden="true" className="px-1">…</span> : <button type="button" key={item} aria-label={`Page ${item}`} aria-current={item === page ? "page" : undefined} onClick={() => onPageChange(item)} className={`${style} ${item === page ? "bg-[#1a73e8] text-white" : "bg-white text-[#374151]"}`}>{item}</button>)}
     <button type="button" className={style} disabled={page === pageCount} onClick={() => onPageChange(page + 1)}>Next</button>
   </nav>;
 }

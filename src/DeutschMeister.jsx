@@ -30,7 +30,7 @@ import { bindCloudSession, createCloudBackedStorage, getCloudStorageStatus, setC
 import { isSupabaseConfigured, supabase } from "./supabaseClient";
 import { RECALL_DIRECTIONS, checkRecallAnswer, createRecallChallenge, requeueMissedCard, scheduleReview } from "./vocabularyReview";
 import { createAdventureProgress } from "./adventureEngine";
-import Home from "./Home";
+import Home, { StrengthBadge } from "./Home";
 import BottomNavBar from "./BottomNavBar";
 import StudioNavigation from "./StudioNavigation";
 import Learn from "./Learn";
@@ -61,9 +61,15 @@ import { normalizeCompound } from "./vocabEnrichment";
 import { enrichSavedVocabulary } from "./vocabEnrichmentRun";
 import { persistLatestState } from "./persistLatestState";
 import { orderAndFilterTexts } from "./textLibrary";
-import { buildDailyStoryPrompt, chooseOfflineDailyStory, dailyStoryTheme, findDailyStory, mergeBuiltInStories, selectDailyStoryWords } from "./dailyStory";
+import { buildDailyStoryPrompt, chooseOfflineDailyStory, dailyStoryTheme, findDailyStory, mergeBuiltInStories, needsAutoStory, selectDailyStoryWords } from "./dailyStory";
 import { buildPracticeTurnMessages } from "./practiceConversation.js";
 import TextPagination from "./TextPagination";
+import MySentence from "./MySentence.jsx";
+import StoryRound from "./StoryRound.jsx";
+import MistakeGrammar from "./MistakeGrammar.jsx";
+import { generateStoryImage, trimStoryImages } from "./storyImage.js";
+import { storyTargets } from "./storyRound.js";
+import { applyMeetings, memoryKey, memorySummary, pickStoryWords, recordMeeting, statusOf, strengthOf, STATUS_LABELS, wordsWaiting } from "./wordMemory.js";
 
 const loadFrequencyWords = () => import("./frequencyWords");
 const LazyVocabularyPacks = React.lazy(async () => {
@@ -79,7 +85,12 @@ const VocabularyAdventure = React.lazy(() => import("./VocabularyAdventure"));
 const Practice = React.lazy(() => import("./Practice"));
 const GrammarLessonsPage = React.lazy(() => import("./Practice").then((module) => ({ default: module.GrammarLessonsPage })));
 
-const BLUE = "#176c5f";
+// The app has four main places. Older screens that were retired from navigation
+// (Talk, flashcard Review, Adventure, …) send the learner to the closest place.
+const RETIRED_TABS = { Practice: "Home", Chat: "Home", Adventure: "Home", Think: "Home", Mission: "Home", Learn: "Grammar", Review: "Words", Vocab: "Words", Phrases: "Words" };
+const resolveTab = (tab) => RETIRED_TABS[tab] || tab;
+
+const BLUE = "#1a73e8";
 const GREEN = "#10B981";
 const RED = "#F43F5E";
 const AMBER = "#F59E0B";
@@ -98,7 +109,7 @@ const STEP_COLORS = {
 const TODAY = new Date();
 const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const cardClass = "rounded-2xl border border-[#E5E7EB] bg-white shadow-sm";
-const primaryButton = "rounded-full bg-[#126e63] px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-[#0c554d] active:scale-95 disabled:opacity-60";
+const primaryButton = "rounded-full bg-[#1a73e8] px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-[#1558c0] active:scale-95 disabled:opacity-60";
 const secondaryButton = "rounded-xl border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold text-[#111827] shadow-sm hover:bg-[#F9FAFB] active:scale-95";
 const LOCAL_ONLY_AUTH_KEY = "deutsch-meister-local-only";
 
@@ -1264,7 +1275,7 @@ class ErrorBoundaryClass extends React.Component {
   render() {
     if (this.state.error) {
       return (
-        <div className="flex min-h-screen items-center justify-center bg-[#F8F7F4] px-4">
+        <div className="flex min-h-screen items-center justify-center bg-[#f6f8fc] px-4">
           <div className={`${cardClass} max-w-md p-8 text-center`}>
             <h2 className="text-xl font-bold text-[#111827]">Something went wrong</h2>
             <p className="mt-2 text-sm text-[#6B7280]">{this.state.error.message}</p>
@@ -1361,7 +1372,7 @@ function SupabaseAuthGate({ children }) {
   if (authLoading) return <div className="min-h-screen bg-white" />;
   if (!session) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F8F7F4] px-4">
+      <div className="flex min-h-screen items-center justify-center bg-[#f6f8fc] px-4">
         <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} className={`${cardClass} w-full max-w-md p-8`}>
           <h1 className="text-3xl font-semibold text-[#111827]">Deutsch Meister Sync</h1>
           <p className="mt-3 text-sm text-[#6B7280]">Sign in to save your progress in Supabase and use it from any browser or device.</p>
@@ -1377,7 +1388,7 @@ function SupabaseAuthGate({ children }) {
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             type="email"
-            className="mt-5 w-full rounded-xl border border-[#E5E7EB] px-4 py-3 text-sm outline-none transition focus:border-[#176c5f] focus:shadow-[0_0_0_3px_rgba(23,108,95,0.15)]"
+            className="mt-5 w-full rounded-xl border border-[#E5E7EB] px-4 py-3 text-sm outline-none transition focus:border-[#1a73e8] focus:shadow-[0_0_0_3px_rgba(26,115,232,0.18)]"
             placeholder="email@example.com"
           />
           <input
@@ -1385,7 +1396,7 @@ function SupabaseAuthGate({ children }) {
             onChange={(e) => setPassword(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && submit()}
             type="password"
-            className="mt-3 w-full rounded-xl border border-[#E5E7EB] px-4 py-3 text-sm outline-none transition focus:border-[#176c5f] focus:shadow-[0_0_0_3px_rgba(23,108,95,0.15)]"
+            className="mt-3 w-full rounded-xl border border-[#E5E7EB] px-4 py-3 text-sm outline-none transition focus:border-[#1a73e8] focus:shadow-[0_0_0_3px_rgba(26,115,232,0.18)]"
             placeholder="Password"
           />
           <MotionButton whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }} onClick={submit} disabled={busy} className={`${primaryButton} mt-4 w-full`}>
@@ -1441,6 +1452,7 @@ function App() {
   const [thinkState, setThinkState, thinkStateLoaded] = useStoredState("think-state", {});
   const [storedStories, setStoredStories, storedStoriesLoaded, persistStoredStories] = useStoredState("stories-list", staticStories);
   const [storySession, setStorySession, storySessionLoaded] = useStoredState("story-session", {});
+  const [mistakeGrammar, setMistakeGrammar, mistakeGrammarLoaded] = useStoredState("mistake-grammar", null);
   const dailyStoryRequest = useRef(false);
   const appMounted = useRef(true);
   const [missionProgress, setMissionProgress] = useStoredState("mission-progress", {});
@@ -1472,14 +1484,17 @@ function App() {
   const prepareDailyStory = async ({ force = false } = {}) => {
     if (dailyStoryRequest.current || loadingKey || !vocabWordsLoaded || !storedStoriesLoaded || !storySessionLoaded || !grammarProgressLoaded) return;
     if (!force && storySession.prepareDailyWithAI === false) return;
-    if (!apiKey || apiKey === "offline-mode" || findDailyStory(storedStories, todayKey)) return;
+    if (!apiKey || apiKey === "offline-mode") return;
+    const roundDoneIds = new Set(Object.entries(storySession.byStory || {}).filter(([, value]) => value?.roundDone).map(([id]) => id));
+    const plan = needsAutoStory({ stories: storedStories, dateKey: todayKey, roundDoneIds, waiting: wordsWaiting(vocabWords, todayKey) });
+    if (!plan) return;
     const prior = storySession.dailyPreparation;
-    if (!force && prior?.date === todayKey && ["preparing", "failed"].includes(prior.status)) return;
-    const targetWords = selectDailyStoryWords(vocabWords, todayKey);
+    if (!force && prior?.date === todayKey && (prior.status === "preparing" || (prior.status === "failed" && prior.storyId === plan.id))) return;
+    const targetWords = pickStoryWords(vocabWords, todayKey);
     if (!targetWords.length) return;
 
     dailyStoryRequest.current = true;
-    setStorySession((current) => ({ ...current, dailyPreparation: { date: todayKey, status: "preparing", error: "" } }));
+    setStorySession((current) => ({ ...current, dailyPreparation: { date: todayKey, status: "preparing", storyId: plan.id, error: "" } }));
     try {
       const theme = dailyStoryTheme(todayKey);
       const currentGrammar = grammarTopics[grammarProgress.currentTopic || 0]?.title || "short main clauses";
@@ -1494,20 +1509,25 @@ function App() {
       const requestedWords = targetWords.map((word) => `${word.artikel || ""} ${word.word}`.trim());
       const story = {
         ...parsed,
-        id: `daily-${todayKey}`,
+        id: plan.id,
         dailyDate: todayKey,
         kind: theme.kind,
         requestedLevel: "B1",
         requestedWords,
         cover: "from-teal-100 to-emerald-100",
       };
-      await persistStoredStories((current) => findDailyStory(current, todayKey) ? current : [story, ...current]);
+      await persistStoredStories((current) => current.some((item) => item?.id === story.id) ? current : [story, ...current]);
       if (!appMounted.current) return;
       setStorySession((current) => ({ ...current, dailyPreparation: { date: todayKey, status: "ready", storyId: story.id, error: "" } }));
+      if (!["platform-mode", "offline-mode"].includes(apiKey)) {
+        generateStoryImage(apiKey, story)
+          .then((image) => persistStoredStories((current) => trimStoryImages(current.map((item) => item?.id === story.id ? { ...item, image } : item))))
+          .catch(() => { /* A missing picture never blocks the story. */ });
+      }
     } catch (failure) {
       if (appMounted.current) setStorySession((current) => ({
         ...current,
-        dailyPreparation: { date: todayKey, status: "failed", error: failure.message || "Could not prepare today's story." },
+        dailyPreparation: { date: todayKey, status: "failed", storyId: plan.id, error: failure.message || "Could not prepare today's story." },
       }));
     } finally {
       dailyStoryRequest.current = false;
@@ -1537,7 +1557,7 @@ function App() {
 
   useEffect(() => {
     if (activeTabLoaded && !activeTabHydrated) {
-      if (!navigatedBeforeHydration.current && storedActiveTab && storedActiveTab !== "Mission") setActiveTab(storedActiveTab);
+      if (!navigatedBeforeHydration.current && storedActiveTab && storedActiveTab !== "Mission") setActiveTab(resolveTab(storedActiveTab));
       setActiveTabHydrated(true);
     }
   }, [activeTabLoaded, activeTabHydrated, storedActiveTab]);
@@ -1547,8 +1567,9 @@ function App() {
     navigatedBeforeHydration.current = true;
     stopSpeech();
     window.scrollTo({ top: 0, left: 0, behavior: "instant" });
-    setActiveTab(tab);
-    setStoredActiveTab(tab);
+    const next = resolveTab(tab);
+    setActiveTab(next);
+    setStoredActiveTab(next);
   };
 
   const addDangerItems = (items = []) => {
@@ -1685,12 +1706,13 @@ function App() {
       <main className="mx-auto max-w-6xl px-4 py-6 pb-24 sm:pb-8">
         <AnimatePresence mode="wait">
           <motion.div key={activeTab} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.2 }}>
-            {activeTab === "Home" && (vocabWordsLoaded && savedSentencesLoaded && blockDataLoaded && grammarProgressLoaded && grammarSessionLoaded && thinkStateLoaded && storedStoriesLoaded && storySessionLoaded ? <Home vocabWords={vocabWords} savedSentences={savedSentences} blockData={blockData} grammarProgress={grammarProgress} grammarSession={grammarSession} thinkState={thinkState} setThinkState={setThinkState} dailyStory={dailyStory} dailyPreparation={storySession.dailyPreparation} dailyAiEnabled={storySession.prepareDailyWithAI !== false} dailyAiAvailable={Boolean(apiKey && apiKey !== "offline-mode")} onToggleDailyAI={toggleDailyStoryAI} onPrepareDailyStory={prepareDailyStory} onOpenDailyStory={openDailyStory} stories={storedStories} onNavigate={changeTab} /> : <p role="status">Loading your learning data…</p>)}
+            {activeTab === "Home" && (vocabWordsLoaded && savedSentencesLoaded && blockDataLoaded && grammarProgressLoaded && grammarSessionLoaded && thinkStateLoaded && storedStoriesLoaded && storySessionLoaded ? <Home vocabWords={vocabWords} savedSentences={savedSentences} blockData={blockData} grammarProgress={grammarProgress} grammarSession={grammarSession} thinkState={thinkState} setThinkState={setThinkState} dailyStory={dailyStory} dailyPreparation={storySession.dailyPreparation} dailyAiEnabled={storySession.prepareDailyWithAI !== false} dailyAiAvailable={Boolean(apiKey && apiKey !== "offline-mode")} onToggleDailyAI={toggleDailyStoryAI} onPrepareDailyStory={prepareDailyStory} onOpenDailyStory={openDailyStory} roundDone={Boolean(dailyStory && storySession.byStory?.[dailyStory.id]?.roundDone)} onStoryWithWords={(ids) => { setStorySession((current) => ({ ...current, generation: { ...(current.generation || {}), level: current.generation?.level || "B1", wordMode: "manual", selectedIds: ids, autoGenerate: true } })); changeTab("Stories"); }} stories={storedStories} onNavigate={changeTab} /> : <p role="status">Loading your learning data…</p>)}
             {activeTab === "Learn" && (grammarProgressLoaded ? <Learn onNavigate={changeTab} grammarProgress={grammarProgress} /> : <p role="status">Loading your learning library…</p>)}
             {activeTab === "Mission" && <Mission {...props} />}
             {activeTab === "Adventure" && <React.Suspense fallback={<p role="status">Loading vocabulary adventure…</p>}><VocabularyAdventure progress={adventureProgress} setProgress={setAdventureProgress} progressLoaded={adventureProgressLoaded} session={adventureSession} setSession={setAdventureSession} /></React.Suspense>}
             {activeTab === "Dashboard" && <Dashboard {...props} />}
-            {activeTab === "Grammar" && (grammarProgressLoaded && grammarSessionLoaded ? <Grammar {...props} /> : <p role="status">Loading grammar progress…</p>)}
+            {activeTab === "Grammar" && (vocabWordsLoaded && mistakeGrammarLoaded ? <MistakeGrammar vocabWords={vocabWords} ai={apiKey && apiKey !== "offline-mode" ? (messages) => callOpenAI(apiKey, messages) : null} today={todayKey} topics={grammarTopics.map((topic) => topic.title)} saved={mistakeGrammar} setSaved={setMistakeGrammar} onNavigate={changeTab} /> : <p role="status">Loading grammar…</p>)}
+            {activeTab === "GrammarTopic" && (grammarProgressLoaded && grammarSessionLoaded ? <Grammar {...props} /> : <p role="status">Loading grammar progress…</p>)}
             {activeTab === "GrammarGaps" && (grammarSessionLoaded && blockDataLoaded && streakDataLoaded ? <GrammarGapRound grammarSession={grammarSession} persistGrammarSession={persistGrammarSession} onSavingChange={(value) => { grammarRoundSaving.current = value; }} onNavigate={changeTab} today={todayKey} onFinish={() => completeTodayBlock("grammar", blockData, setBlockData, streakData, setStreakData)} /> : <p role="status">Loading grammar practice…</p>)}
             {activeTab === "Articles" && (vocabWordsLoaded && grammarSessionLoaded ? <ArticleDrill vocabWords={vocabWords} speak={speak} grammarSession={grammarSession} setGrammarSession={setGrammarSession} /> : <p role="status">Loading article practice…</p>)}
             {activeTab === "Chat" && <Chat {...props} />}
@@ -1751,7 +1773,7 @@ function App() {
 
 function ApiKeyScreen({ keyInput, setKeyInput, saveKey, skipKey, useHostedAI, hostedAIAvailable }) {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[#F8F7F4] px-4">
+    <div className="flex min-h-screen items-center justify-center bg-[#f6f8fc] px-4">
       <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} className={`${cardClass} w-full max-w-md p-8 text-center`}>
         <h1 className="text-3xl font-semibold">Willkommen, Gaurav</h1>
         <p className="mt-3 text-sm text-[#6B7280]">Enter your OpenAI API key to get started. It's saved locally and never shared.</p>
@@ -1764,7 +1786,7 @@ function ApiKeyScreen({ keyInput, setKeyInput, saveKey, skipKey, useHostedAI, ho
           onChange={(e) => setKeyInput(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && saveKey()}
           type="password"
-          className="mt-6 w-full rounded-xl border border-[#E5E7EB] px-4 py-3 text-sm outline-none transition focus:border-[#176c5f] focus:shadow-[0_0_0_3px_rgba(23,108,95,0.15)]"
+          className="mt-6 w-full rounded-xl border border-[#E5E7EB] px-4 py-3 text-sm outline-none transition focus:border-[#1a73e8] focus:shadow-[0_0_0_3px_rgba(26,115,232,0.18)]"
           placeholder="sk-..."
         />
         <MotionButton whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }} onClick={saveKey} className={`${primaryButton} mt-3 w-full`}>
@@ -1945,12 +1967,12 @@ function Mission({
 
       <section className={`${cardClass} p-5`}>
         <div className="flex items-center gap-2">
-          <BookOpen size={20} className="text-[#176c5f]" />
+          <BookOpen size={20} className="text-[#1a73e8]" />
           <h3 className="text-xl font-semibold">Familiar words first</h3>
         </div>
         <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           {lesson.familiarWords.map((item, index) => (
-            <button key={item.word} onClick={() => setKnownWords((current) => ({ ...current, [index]: !current[index] }))} className={`rounded-2xl border p-3 text-left transition ${knownWords[index] ? "border-emerald-300 bg-emerald-50" : "border-[#E5E7EB] bg-white hover:border-[#176c5f]"}`}>
+            <button key={item.word} onClick={() => setKnownWords((current) => ({ ...current, [index]: !current[index] }))} className={`rounded-2xl border p-3 text-left transition ${knownWords[index] ? "border-emerald-300 bg-emerald-50" : "border-[#E5E7EB] bg-white hover:border-[#1a73e8]"}`}>
               <p className="font-bold text-[#111827]">{item.word}</p>
               <p className="mt-1 text-xs text-[#6B7280]">{item.meaning}</p>
             </button>
@@ -1964,10 +1986,10 @@ function Mission({
             <div className="grid gap-0 lg:grid-cols-[1fr_300px]">
               <div className="p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <p className="text-xs font-bold uppercase tracking-[0.18em] text-[#176c5f]">Sentence {index + 1}</p>
+                  <p className="text-xs font-bold uppercase tracking-[0.18em] text-[#1a73e8]">Sentence {index + 1}</p>
                   <div className="flex gap-2">
-                    <button onClick={() => speak(segment.de, 0.72)} className="rounded-xl border border-[#E5E7EB] bg-white p-2 text-[#176c5f]" title="Slow audio" aria-label="Play slow German"><Headphones size={17} /></button>
-                    <button onClick={() => speak(segment.de, 0.9)} className="rounded-xl border border-[#E5E7EB] bg-white p-2 text-[#176c5f]" title="Normal audio" aria-label="Play German"><Volume2 size={17} /></button>
+                    <button onClick={() => speak(segment.de, 0.72)} className="rounded-xl border border-[#E5E7EB] bg-white p-2 text-[#1a73e8]" title="Slow audio" aria-label="Play slow German"><Headphones size={17} /></button>
+                    <button onClick={() => speak(segment.de, 0.9)} className="rounded-xl border border-[#E5E7EB] bg-white p-2 text-[#1a73e8]" title="Normal audio" aria-label="Play German"><Volume2 size={17} /></button>
                   </div>
                 </div>
                 <p className="mt-4 text-2xl font-semibold leading-snug text-[#111827]">{segment.de}</p>
@@ -1993,7 +2015,7 @@ function Mission({
                   </motion.div>
                 )}
               </div>
-              <div className="border-t border-[#E5E7EB] bg-[#F8F7F4] p-5 lg:border-l lg:border-t-0">
+              <div className="border-t border-[#E5E7EB] bg-[#f6f8fc] p-5 lg:border-l lg:border-t-0">
                 <p className="text-sm font-bold text-[#111827]">Reusable pattern</p>
                 <p className="mt-2 rounded-xl bg-white p-3 text-sm font-semibold text-[#374151]">{segment.pattern}</p>
                 <p className="mt-4 text-sm font-bold text-[#111827]">Save useful words</p>
@@ -2017,7 +2039,7 @@ function Mission({
       <section className="grid gap-5 lg:grid-cols-[1fr_340px]">
         <div className={`${cardClass} p-5`}>
           <div className="flex items-center gap-2">
-            <Target size={20} className="text-[#176c5f]" />
+            <Target size={20} className="text-[#1a73e8]" />
             <h3 className="text-xl font-semibold">Tiny grammar, immediate use</h3>
           </div>
           <p className="mt-3 text-sm leading-6 text-[#374151]">{lesson.grammar.rule}</p>
@@ -2056,7 +2078,7 @@ function Mission({
 
       <section className={`${cardClass} p-5`}>
         <div className="flex items-center gap-2">
-          <ClipboardCheck size={20} className="text-[#176c5f]" />
+          <ClipboardCheck size={20} className="text-[#1a73e8]" />
           <h3 className="text-xl font-semibold">Active recall</h3>
         </div>
         <div className="mt-4 grid gap-3">
@@ -2076,7 +2098,7 @@ function Mission({
       <section className="grid gap-5 lg:grid-cols-[1fr_360px]">
         <div className={`${cardClass} p-5`}>
           <div className="flex items-center gap-2">
-            <PencilLine size={20} className="text-[#176c5f]" />
+            <PencilLine size={20} className="text-[#1a73e8]" />
             <h3 className="text-xl font-semibold">Speak or write output</h3>
           </div>
           <p className="mt-2 text-sm text-[#6B7280]">{lesson.speakPrompt}</p>
@@ -2514,7 +2536,7 @@ function Dashboard(props) {
       </div>
       <section id="study-plan" className={`${cardClass} scroll-mt-24 overflow-hidden`}>
         <div className="border-b border-[#E5E7EB] p-5">
-          <p className="text-xs font-bold uppercase tracking-[0.18em] text-[#176c5f]">Daily course path</p>
+          <p className="text-xs font-bold uppercase tracking-[0.18em] text-[#1a73e8]">Daily course path</p>
           <h3 className="mt-2 text-2xl font-semibold">Work down the steps</h3>
           <p className="mt-1 text-sm text-[#6B7280]">Start with flashcards, then move through grammar, speaking, thinking, and story context.</p>
         </div>
@@ -2525,7 +2547,7 @@ function Dashboard(props) {
             ) : (
               <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
                 <div className="relative">
-                  <input type="number" min="0" max="50" value={ankiCount} onChange={(e) => setAnkiCount(e.target.value)} placeholder="Cards reviewed" className="w-full rounded-xl border border-[#E5E7EB] px-3 py-3 text-sm outline-none focus:shadow-[0_0_0_3px_rgba(23,108,95,0.15)]" />
+                  <input type="number" min="0" max="50" value={ankiCount} onChange={(e) => setAnkiCount(e.target.value)} placeholder="Cards reviewed" className="w-full rounded-xl border border-[#E5E7EB] px-3 py-3 text-sm outline-none focus:shadow-[0_0_0_3px_rgba(26,115,232,0.18)]" />
                   {confetti && <ConfettiBurst />}
                 </div>
                 <MotionButton whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.96 }} onClick={markAnki} className={primaryButton}>Mark Done ✓</MotionButton>
@@ -2558,7 +2580,7 @@ function Dashboard(props) {
             const isToday = key === todayKey;
             const color = !item || item.rating == null ? "bg-neutral-200" : item.rating <= 2 ? "bg-[#F43F5E]" : item.rating === 3 ? "bg-[#F59E0B]" : "bg-[#10B981]";
             return (
-              <MotionButton key={key} whileTap={{ scale: 0.85 }} onClick={() => isToday && setRatingOpen(true)} className={`relative h-5 w-5 overflow-hidden rounded-full ${color} ${isToday ? "ring-2 ring-[#176c5f] ring-offset-2" : ""}`} title={key} />
+              <MotionButton key={key} whileTap={{ scale: 0.85 }} onClick={() => isToday && setRatingOpen(true)} className={`relative h-5 w-5 overflow-hidden rounded-full ${color} ${isToday ? "ring-2 ring-[#1a73e8] ring-offset-2" : ""}`} title={key} />
             );
           })}
         </div>
@@ -2566,10 +2588,10 @@ function Dashboard(props) {
           <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className={`${cardClass} mt-4 max-w-md p-4`}>
             <div className="flex gap-2">
               {[1, 2, 3, 4, 5].map((n) => (
-                <MotionButton whileTap={{ scale: 0.92 }} key={n} onClick={() => setRating(n)} className={`h-9 w-9 rounded-xl text-sm font-semibold ${rating === n ? "bg-[#176c5f] text-white" : "bg-[#F8F7F4]"}`}>{n}</MotionButton>
+                <MotionButton whileTap={{ scale: 0.92 }} key={n} onClick={() => setRating(n)} className={`h-9 w-9 rounded-xl text-sm font-semibold ${rating === n ? "bg-[#1a73e8] text-white" : "bg-[#f6f8fc]"}`}>{n}</MotionButton>
               ))}
             </div>
-            <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="One-line note" className="mt-3 w-full rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm outline-none focus:shadow-[0_0_0_3px_rgba(23,108,95,0.15)]" />
+            <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="One-line note" className="mt-3 w-full rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm outline-none focus:shadow-[0_0_0_3px_rgba(26,115,232,0.18)]" />
             <MotionButton whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }} onClick={saveRating} className={`${primaryButton} mt-3 py-2`}>Save</MotionButton>
           </motion.div>
         )}
@@ -2658,7 +2680,7 @@ function Calendar({ streakData }) {
           const isToday = key === todayKey;
           const future = date > new Date(TODAY.getFullYear(), TODAY.getMonth(), TODAY.getDate());
           return (
-            <motion.div variants={{ hidden: { scale: 0.8, opacity: 0 }, show: { scale: 1, opacity: 1 } }} key={key} className={`relative flex h-10 w-10 items-center justify-center rounded-xl border text-sm ${isToday ? "border-2 border-[#176c5f] bg-[#edf6ef] font-bold ring-2 ring-[#176c5f]" : "border-[#E5E7EB] bg-white"} ${future ? "text-neutral-300" : "text-[#111827]"}`}>
+            <motion.div variants={{ hidden: { scale: 0.8, opacity: 0 }, show: { scale: 1, opacity: 1 } }} key={key} className={`relative flex h-10 w-10 items-center justify-center rounded-xl border text-sm ${isToday ? "border-2 border-[#1a73e8] bg-[#edf6ef] font-bold ring-2 ring-[#1a73e8]" : "border-[#E5E7EB] bg-white"} ${future ? "text-neutral-300" : "text-[#111827]"}`}>
               {day}
               {streakData[key] && (
                 <svg className="absolute inset-1" viewBox="0 0 32 32">
@@ -2676,7 +2698,7 @@ function Calendar({ streakData }) {
 function SessionCard({ done, icon, title, subtitle, children }) {
   return (
     <motion.div layout whileHover={{ y: -2, boxShadow: "0 8px 24px rgba(0,0,0,0.08)" }} className={`rounded-2xl border p-5 shadow-sm transition ${done ? "border-[#10B981] bg-[#ECFDF5]" : "border-[#E5E7EB] bg-white"}`}>
-      <div className="flex items-center gap-3 text-[#176c5f]">{icon}<h3 className="text-[18px] font-semibold text-[#111827]">{title}</h3></div>
+      <div className="flex items-center gap-3 text-[#1a73e8]">{icon}<h3 className="text-[18px] font-semibold text-[#111827]">{title}</h3></div>
       <p className="mt-2 min-h-10 text-sm text-[#6B7280]">{subtitle}</p>
       {children}
     </motion.div>
@@ -2731,7 +2753,7 @@ function StepTimer({ id, minutes, done, timerState, setTimerState, color = STEP_
   const time = `${Math.floor(seconds / 60)}:${pad(seconds % 60)}`;
 
   return (
-    <div className={`rounded-2xl border p-3 ${done ? "border-[#10B981] bg-emerald-50" : "border-[#E5E7EB] bg-[#F8F7F4]"}`}>
+    <div className={`rounded-2xl border p-3 ${done ? "border-[#10B981] bg-emerald-50" : "border-[#E5E7EB] bg-[#f6f8fc]"}`}>
       <div className="flex items-center justify-between">
         <span className="text-xs font-semibold text-[#6B7280]">{minutes} min timer</span>
         <span className={`font-mono text-lg font-bold ${done ? "text-[#10B981]" : "text-[#111827]"}`}>{done ? "Done ✓" : time}</span>
@@ -2828,9 +2850,9 @@ function GrammarTopic({ topicIndex, grammarProgress, setGrammarProgress, blockDa
               key={t.title}
               onClick={() => setGrammarProgress({ ...grammarProgress, currentTopic: i })}
               className={`relative flex-shrink-0 rounded-full px-4 py-2 text-sm font-semibold transition-all ${
-                active ? "bg-[#176c5f] text-white shadow-md shadow-teal-200"
+                active ? "bg-[#1a73e8] text-white shadow-md shadow-teal-200"
                   : completed ? "bg-emerald-100 text-emerald-700"
-                    : "border border-[#E5E7EB] bg-white text-[#6B7280] hover:border-[#176c5f] hover:text-[#176c5f]"
+                    : "border border-[#E5E7EB] bg-white text-[#6B7280] hover:border-[#1a73e8] hover:text-[#1a73e8]"
               }`}
             >
               {completed && !active && <span className="mr-1">✓</span>}
@@ -2860,12 +2882,12 @@ function GrammarTopic({ topicIndex, grammarProgress, setGrammarProgress, blockDa
                 onKeyDown={(e) => e.key === "Enter" && check(i, answers[i] || "")}
                 aria-label={`Answer for exercise ${i + 1}`}
                 placeholder={ex.type === "fix" ? "Correct the sentence" : "Type answer"}
-                className="min-w-0 flex-1 rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm outline-none focus:shadow-[0_0_0_3px_rgba(23,108,95,0.15)]"
+                className="min-w-0 flex-1 rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm outline-none focus:shadow-[0_0_0_3px_rgba(26,115,232,0.18)]"
               /><button type="button" onClick={() => check(i, answers[i] || "")} disabled={!answers[i]?.trim()} className={secondaryButton}>Check answer</button></div>
             )}
             {feedback[i] && <motion.p initial={{ scale: 0 }} animate={{ scale: 1 }} transition={{ type: "spring", stiffness: 360, damping: 20 }} className={`mt-2 origin-left text-sm font-medium ${feedback[i].correct ? "text-[#10B981]" : "text-[#F43F5E]"}`}>{feedback[i].correct ? "Richtig." : `Nicht ganz. Correct: ${feedback[i].answer}`}</motion.p>}
             {!feedback[i] && (
-              <button onClick={() => setHints({ ...hints, [i]: true })} className="mt-2 text-xs font-semibold text-[#9CA3AF] hover:text-[#176c5f]">
+              <button onClick={() => setHints({ ...hints, [i]: true })} className="mt-2 text-xs font-semibold text-[#9CA3AF] hover:text-[#1a73e8]">
                 {hints[i] ? `Hint: ${topic.exercises[i].answer}` : "Show hint"}
               </button>
             )}
@@ -2944,7 +2966,7 @@ function CorrectionCard({ corrections }) {
   if (!corrections?.length) return null;
   return (
     <div className="mt-2">
-      <button onClick={() => setOpen(!open)} className="text-xs font-semibold text-[#176c5f]">{open ? "Hide correction" : "Show correction"}</button>
+      <button onClick={() => setOpen(!open)} className="text-xs font-semibold text-[#1a73e8]">{open ? "Hide correction" : "Show correction"}</button>
       <AnimatePresence>
         {open && (
           <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.35, ease: "easeOut" }} className="overflow-hidden">
@@ -3184,10 +3206,11 @@ function QuickVocabButton({ onClick }) {
       whileHover={{ scale: 1.04, y: -2 }}
       whileTap={{ scale: 0.96 }}
       onClick={onClick}
-      className="fixed bottom-6 left-1/2 z-30 hidden -translate-x-1/2 items-center gap-2 rounded-full bg-[#111827] px-6 py-4 text-sm font-bold text-white shadow-xl shadow-black/10 sm:flex sm:left-auto sm:right-6 sm:translate-x-0"
+      className="dm-fab"
+      aria-label="Add a word"
     >
-      <Plus size={18} />
-      Quick word
+      <Plus size={22} />
+      <span>Wort hinzufügen</span>
     </MotionButton>
   );
 }
@@ -3354,7 +3377,7 @@ function QuickVocabModal({ open, onClose, onReview = () => {}, apiKey, vocabWord
                 <h3 className="text-xl font-semibold">Translate & learn</h3>
                 <p className="mt-1 text-sm text-[#6B7280]">Search your saved words first, or enter a German or English word/sentence to learn it.</p>
               </div>
-              <button onClick={onClose} disabled={listBusy} aria-label="Close quick word" className="rounded-xl p-2 hover:bg-[#F8F7F4] disabled:opacity-50"><X size={18} /></button>
+              <button onClick={onClose} disabled={listBusy} aria-label="Close quick word" className="rounded-xl p-2 hover:bg-[#f6f8fc] disabled:opacity-50"><X size={18} /></button>
             </div>
             <div className="mt-5 flex flex-col gap-2 sm:flex-row">
               <textarea
@@ -3365,7 +3388,7 @@ function QuickVocabModal({ open, onClose, onReview = () => {}, apiKey, vocabWord
                 rows={2}
                 aria-label="Word, phrase, list, or sentence"
                 placeholder="English or German word, or German sentence"
-                className="flex-1 rounded-2xl border border-[#E5E7EB] px-4 py-3 text-sm outline-none focus:shadow-[0_0_0_3px_rgba(23,108,95,0.15)]"
+                className="flex-1 rounded-2xl border border-[#E5E7EB] px-4 py-3 text-sm outline-none focus:shadow-[0_0_0_3px_rgba(26,115,232,0.18)]"
                 autoFocus
               />
               {!listChoice && <MotionButton whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }} onClick={lookup} disabled={loading} className={primaryButton}>
@@ -3389,7 +3412,7 @@ function QuickVocabModal({ open, onClose, onReview = () => {}, apiKey, vocabWord
             {error && <p className="mt-3 rounded-xl bg-rose-50 p-3 text-sm text-[#F43F5E]">{error}</p>}
             {listChoice && <BulkWordPreview text={word} apiKey={apiKey} vocabWords={vocabWords} setVocabWords={setVocabWords} onBusyChange={setListBusy} onBack={() => setListChoice(false)} onWhole={() => { setListChoice(false); saveWordEntry({ word: word.trim(), wordType: "phrase", translation: "", sourceContext: word.trim(), tags: ["saved as entered"] }); }} onExplain={() => { const original = word.trim(); resetLookup(); onExplainSentence(original); }} />}
             {loading && (
-              <div className="mt-5 rounded-2xl bg-[#F8F7F4] p-4">
+              <div className="mt-5 rounded-2xl bg-[#f6f8fc] p-4">
                 <SkeletonText label="Building B1 examples..." />
                 <div className="mt-4 grid gap-3">
                   <div className="h-20 animate-pulse rounded-xl bg-white" />
@@ -3438,13 +3461,13 @@ function VocabEntryEditor({ entry, setEntry, onSave, saveLabel = "Save" }) {
     setEntry({ ...entry, contexts, exampleStatus: "learner-edited" });
   };
   return (
-    <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="mt-5 max-h-[65vh] overflow-y-auto rounded-2xl bg-[#F8F7F4] p-4">
+    <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="mt-5 max-h-[65vh] overflow-y-auto rounded-2xl bg-[#f6f8fc] p-4">
       <div className="mb-3 flex items-center justify-between rounded-xl border border-[#E5E7EB] bg-white px-3 py-2">
         <div>
           <p className="text-xs font-bold uppercase tracking-wide text-[#9CA3AF]">Pronunciation</p>
           <p className="text-sm font-semibold text-[#111827]">{entry.word || "Word audio"}</p>
         </div>
-        <button type="button" onClick={() => speak(entry.word, 0.85)} className="rounded-full border border-[#E5E7EB] p-2 text-[#176c5f] hover:bg-teal-50" aria-label={`Hear ${entry.word || "word"}`} title="Hear word">
+        <button type="button" onClick={() => speak(entry.word, 0.85)} className="rounded-full border border-[#E5E7EB] p-2 text-[#1a73e8] hover:bg-teal-50" aria-label={`Hear ${entry.word || "word"}`} title="Hear word">
           <Volume2 size={18} />
         </button>
       </div>
@@ -3463,14 +3486,14 @@ function VocabEntryEditor({ entry, setEntry, onSave, saveLabel = "Save" }) {
         <textarea id="memory-tip" value={entry.memoryTip || ""} onChange={(e) => setEntry({ ...entry, memoryTip: e.target.value })} className="mt-2 w-full rounded-xl border border-amber-200 bg-white px-3 py-2 text-sm outline-none" rows={2} placeholder="Add a personal image, sound link, or example" />
       </div>
       <div className="mt-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F8F7F4] px-3 py-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#f6f8fc] px-3 py-2 text-xs">
           <span className="font-semibold text-[#374151]">Examples: {entry.exampleStatus === "ai-generated" ? "AI-generated · not reviewed" : entry.exampleStatus === "learner-edited" ? "learner-edited" : entry.exampleStatus === "reviewed" ? "reviewed" : "not reviewed"}</span>
           {entry.exampleStatus !== "reviewed" && <button type="button" onClick={() => setEntry({ ...entry, exampleStatus: "reviewed" })} className="rounded-lg border border-[#D1D5DB] bg-white px-3 py-1.5 font-bold text-[#374151] hover:bg-teal-50">Mark examples reviewed</button>}
         </div>
         {(entry.contexts || []).slice(0, 3).map((ctx, index) => (
           <div key={index} className="rounded-xl border border-[#E5E7EB] bg-white p-3">
             <div className="flex items-center gap-2">
-              <span className="rounded-full bg-[#176c5f]/10 px-2 py-1 text-xs font-bold text-[#176c5f]">{ctx.register || "context"}</span>
+              <span className="rounded-full bg-[#1a73e8]/10 px-2 py-1 text-xs font-bold text-[#1a73e8]">{ctx.register || "context"}</span>
               <button onClick={() => speak(ctx.sentence, 0.8)} className="rounded-lg p-1 text-[#6B7280] hover:bg-[#F3F4F6]"><Volume2 size={15} /></button>
             </div>
             <textarea value={ctx.sentence || ""} onChange={(e) => updateContext(index, "sentence", e.target.value)} className="mt-2 w-full rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm outline-none" rows={2} placeholder="German sentence" />
@@ -3594,7 +3617,7 @@ function Chat({ apiKey, vocabWords, blockData, setBlockData, streakData, setStre
         </div>
       </div>
       <div className={`${cardClass} flex-1 space-y-4 p-4`}>
-        {!messages.length && !loading && <p className="rounded-xl bg-[#F8F7F4] p-4 text-sm leading-6 text-[#62666D]">Start when you are ready. Lena will respond to you and ask a specific follow-up question.</p>}
+        {!messages.length && !loading && <p className="rounded-xl bg-[#f6f8fc] p-4 text-sm leading-6 text-[#62666D]">Start when you are ready. Lena will respond to you and ask a specific follow-up question.</p>}
         <AnimatePresence>
         {messages.map((message, i) => {
           const lena = message.role === "assistant" ? splitLena(message.content) : null;
@@ -3606,7 +3629,7 @@ function Chat({ apiKey, vocabWords, blockData, setBlockData, streakData, setStre
                 </div>
               )}
               <div className="max-w-[80%]">
-                <div className={`rounded-2xl px-4 py-3 text-sm leading-6 shadow-sm ${message.role === "user" ? "bg-gradient-to-br from-[#176c5f] to-[#21836f] text-white" : "border border-[#E5E7EB] bg-white text-[#111827]"}`}>
+                <div className={`rounded-2xl px-4 py-3 text-sm leading-6 shadow-sm ${message.role === "user" ? "bg-gradient-to-br from-[#1a73e8] to-[#21836f] text-white" : "border border-[#E5E7EB] bg-white text-[#111827]"}`}>
                   {lena ? lena.main : message.content}
                 </div>
                 {lena?.corrections?.length > 0 && <CorrectionCard corrections={lena.corrections} />}
@@ -3618,9 +3641,9 @@ function Chat({ apiKey, vocabWords, blockData, setBlockData, streakData, setStre
         {loading && <TypingDots />}
         {error && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-red-50 p-3 text-sm text-[#F43F5E]"><span>{error} Your input and earlier conversation are still here.</span><button type="button" onClick={() => input.trim() ? send() : start()} disabled={loading} className="font-bold underline">Retry</button></div>}
       </div>
-      <div className="mt-4 flex gap-2 rounded-2xl border border-[#E5E7EB] bg-white p-2 shadow-sm transition-shadow focus-within:border-[#176c5f] focus-within:shadow-[0_0_0_3px_rgba(23,108,95,0.12)]">
+      <div className="mt-4 flex gap-2 rounded-2xl border border-[#E5E7EB] bg-white p-2 shadow-sm transition-shadow focus-within:border-[#1a73e8] focus-within:shadow-[0_0_0_3px_rgba(23,108,95,0.12)]">
         <label className="sr-only" htmlFor="chat-with-lena-input">Write your message in German</label><input id="chat-with-lena-input" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === "Enter" && send()} placeholder="Schreib auf Deutsch..." className="flex-1 bg-transparent px-2 py-1 text-sm outline-none" />
-        <MotionButton whileHover={{ scale: 1.04 }} whileTap={{ scale: 0.96 }} onClick={send} disabled={loading} className="rounded-xl bg-gradient-to-r from-[#176c5f] to-[#21836f] px-5 py-2.5 text-sm font-bold text-white disabled:opacity-60">Send →</MotionButton>
+        <MotionButton whileHover={{ scale: 1.04 }} whileTap={{ scale: 0.96 }} onClick={send} disabled={loading} className="rounded-xl bg-gradient-to-r from-[#1a73e8] to-[#21836f] px-5 py-2.5 text-sm font-bold text-white disabled:opacity-60">Send →</MotionButton>
       </div>
     </div>
   );
@@ -3713,8 +3736,8 @@ function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabW
   const filtered = words
     .filter((item) => `${item.word} ${item.translation} ${(item.tags || []).join(" ")}`.toLowerCase().includes(query.toLowerCase()))
     .filter((item) => {
+      if (["New", "Fading", "Growing", "Strong"].includes(filter)) return STATUS_LABELS[statusOf(item, todayKey)] === filter;
       if (filter === "Due Today") return !item.srsDue || item.srsDue <= todayKey;
-      if (filter === "New") return (item.addedAt || "") >= sevenDaysAgo;
       if (filter === "Learning") return (item.srsReps || 0) > 0 && ((item.srsReps || 0) < 5 || (item.srsInterval || 0) < 21);
       if (filter === "Learned") return (item.srsReps || 0) >= 5 && (item.srsInterval || 0) >= 21;
       if (filter === "Hard") return (item.srsLapses || 0) > 0 || (item.srsEase || 2.5) < 2.3;
@@ -3728,7 +3751,7 @@ function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabW
       if (sort === "Recently added") return (b.addedAt || "").localeCompare(a.addedAt || "");
       if (sort === "Alphabetical") return (a.word || "").localeCompare(b.word || "");
       if (sort === "Most lapsed") return (b.srsLapses || 0) - (a.srsLapses || 0);
-      return (a.srsDue || todayKey).localeCompare(b.srsDue || todayKey);
+      return strengthOf(a, todayKey) - strengthOf(b, todayKey);
     });
 
   useEffect(() => {
@@ -3785,9 +3808,9 @@ function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabW
             {[12, 24, 48].map((size) => <option key={size} value={size}>{size}</option>)}
           </select>
         </label>}
-        <button type="button" onClick={() => setPage(Math.max(1, currentPage - 1))} disabled={currentPage <= 1} className="rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-xs font-bold text-[#374151] hover:bg-[#F8F7F4] disabled:cursor-not-allowed disabled:opacity-40" aria-label="Previous page">Previous</button>
+        <button type="button" onClick={() => setPage(Math.max(1, currentPage - 1))} disabled={currentPage <= 1} className="rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-xs font-bold text-[#374151] hover:bg-[#f6f8fc] disabled:cursor-not-allowed disabled:opacity-40" aria-label="Previous page">Previous</button>
         <span className="min-w-16 text-center text-xs font-semibold text-[#6B7280]" aria-live="polite">{currentPage} / {pageCount}</span>
-        <button type="button" onClick={() => setPage(Math.min(pageCount, currentPage + 1))} disabled={currentPage >= pageCount} className="rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-xs font-bold text-[#374151] hover:bg-[#F8F7F4] disabled:cursor-not-allowed disabled:opacity-40" aria-label="Next page">Next</button>
+        <button type="button" onClick={() => setPage(Math.min(pageCount, currentPage + 1))} disabled={currentPage >= pageCount} className="rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-xs font-bold text-[#374151] hover:bg-[#f6f8fc] disabled:cursor-not-allowed disabled:opacity-40" aria-label="Next page">Next</button>
       </div>
     </div>
   );
@@ -3915,50 +3938,26 @@ function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabW
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <p className="studio-eyebrow">YOUR PERSONAL LIBRARY</p><h2 className="mt-2 text-3xl font-semibold tracking-tight text-[#173d34]">Your words</h2>
-          <p className="text-sm text-[#6B7280]">{words.length} words · {establishedDue.length} reviews due · {newDue.length} new queued</p>
+          <p className="text-sm text-[#6B7280]">{words.length} words · {wordsWaiting(words, todayKey)} waiting for a story. Words come back in stories right before you'd forget them.</p>
           </div>
           <div className="flex flex-wrap rounded-2xl border border-[#E5E7EB] bg-white p-1">
             {["vault", "packs", "top1000", "lab"].map((view) => (
-              <button key={view} onClick={() => setActiveView(view)} className={`rounded-xl px-4 py-2 text-sm font-semibold ${activeView === view ? "bg-[#176c5f] text-white" : "text-[#6B7280]"}`}>{view === "vault" ? "Vault" : view === "packs" ? "Starter packs" : view === "lab" ? "Sentence Lab" : "Top 1000"}</button>
+              <button key={view} onClick={() => setActiveView(view)} className={`rounded-xl px-4 py-2 text-sm font-semibold ${activeView === view ? "bg-[#1a73e8] text-white" : "text-[#6B7280]"}`}>{view === "vault" ? "Vault" : view === "packs" ? "Starter packs" : view === "lab" ? "Sentence Lab" : "Top 1000"}</button>
             ))}
           </div>
         </div>
         {activeView === "vault" && (
           <div className="space-y-3">
-          {remainingEnrichment.length > 0 && <div className="rounded-2xl border border-[#D6E8E6] bg-white p-4"><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-sm font-bold">Complete your saved word details</p><p className="mt-1 text-xs text-[#5F6E6C]">Add grammar and memory tips to {remainingEnrichment.length} saved words. Each request sends the word, meaning and saved context to AI; account limits or API charges may apply. Existing notes and review progress stay intact.</p></div><button type="button" onClick={enriching ? () => { enrichmentStop.current = true; } : enrichSavedWords} className={secondaryButton}>{enriching ? "Stop update" : "Update saved words"}</button></div>{enrichmentStatus && <p role="status" className="mt-2 text-sm text-[#365C58]">{enrichmentStatus}</p>}</div>}
+          {remainingEnrichment.length > 0 && <div className="rounded-2xl border border-[#d3e3fd] bg-white p-4"><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-sm font-bold">Complete your saved word details</p><p className="mt-1 text-xs text-[#5F6E6C]">Add grammar and memory tips to {remainingEnrichment.length} saved words. Each request sends the word, meaning and saved context to AI; account limits or API charges may apply. Existing notes and review progress stay intact.</p></div><button type="button" onClick={enriching ? () => { enrichmentStop.current = true; } : enrichSavedWords} className={secondaryButton}>{enriching ? "Stop update" : "Update saved words"}</button></div>{enrichmentStatus && <p role="status" className="mt-2 text-sm text-[#365C58]">{enrichmentStatus}</p>}</div>}
           {remainingEnrichment.length === 0 && enrichmentStatus && <p role="status" className="text-sm text-[#365C58]">{enrichmentStatus}</p>}
-          <div className="rounded-2xl border border-[#D6E8E6] bg-[#F0F8F7] p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs font-bold uppercase tracking-wide text-[#0F6B66]">Recently saved words</p><p className="mt-1 text-xs text-[#5F6E6C]">Choose recent or specific saved words when creating a story.</p></div><button onClick={() => setActiveTab?.("Stories")} className="min-h-10 rounded-xl px-3 text-sm font-semibold text-[#0F6B66] hover:bg-white">Open Stories →</button></div><div className="mt-3 flex flex-wrap gap-2">{words.slice(0, 5).map((item) => <span key={item.id} className="rounded-full border border-[#D6E8E6] bg-white px-3 py-1.5 text-xs font-semibold text-[#365C58]">{item.artikel ? `${item.artikel} ` : ""}{item.word}</span>)}{!words.length && <span className="text-xs text-[#6F7775]">Add a word to start this queue.</span>}</div></div>
-          {dailyReviewDeck.length > 0 && <MotionButton whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.98 }} onClick={() => setReviewDeck(dailyReviewDeck)} className="flex w-full items-center justify-between rounded-2xl bg-gradient-to-r from-[#176c5f] to-[#21836f] px-5 py-4 text-white shadow-lg shadow-teal-100">
-            <div className="flex items-center gap-3">
-              <BookOpen size={24} />
-              <div className="text-left">
-                <p className="font-bold">Daily review · {establishedDue.length} due + {newDue.length} new</p>
-                <p className="text-xs text-teal-200">Due cards first, then your daily new-word limit</p>
-              </div>
-            </div>
-            <ChevronRight size={20} className="opacity-70" />
-          </MotionButton>}
-          <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-[#E5E7EB] bg-white p-3">
-            <label className="flex items-center gap-2 text-sm font-semibold text-[#374151]">New words today
-              <select value={reviewPreferences.newLimit ?? 5} onChange={(e) => setReviewPreferences((current) => ({ ...current, newLimit: Number(e.target.value) }))} className="rounded-lg border border-[#D1D5DB] bg-white px-2 py-2 text-sm">
-                {[0, 3, 5, 10, 15].map((limit) => <option key={limit} value={limit}>{limit}</option>)}
-              </select>
-            </label>
-            <label className="flex items-center gap-2 text-sm font-semibold text-[#374151]">Reminder time
-              <input type="time" value={reviewPreferences.reminderTime || "19:00"} onChange={(e) => setReviewPreferences((current) => ({ ...current, reminderTime: e.target.value }))} className="rounded-lg border border-[#D1D5DB] px-2 py-1.5" />
-            </label>
-            <button onClick={setReminder} className={`rounded-lg px-3 py-2 text-sm font-bold ${reviewPreferences.reminderEnabled ? "bg-emerald-100 text-emerald-800" : "border border-[#D1D5DB] bg-white text-[#374151]"}`}>{reviewPreferences.reminderEnabled ? "Reminder on · turn off" : "Enable reminder"}</button>
-            {reviewPreferences.reminderEnabled && <span className="text-xs text-[#6B7280]">Works while this app is open.</span>}
-            {reminderMessage && <span role="status" className="text-xs text-[#4B5563]">{reminderMessage}</span>}
-          </div>
-          {repeatedlyMissed.length > 0 && <button onClick={() => setReviewDeck(repeatedlyMissed)} className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm font-bold text-rose-800 hover:bg-rose-100">Practice missed words · {repeatedlyMissed.length}</button>}
+          <div className="rounded-2xl border border-[#d3e3fd] bg-[#eef3fd] p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs font-bold uppercase tracking-wide text-[#0b57d0]">Recently saved words</p><p className="mt-1 text-xs text-[#5F6E6C]">Choose recent or specific saved words when creating a story.</p></div><button onClick={() => setActiveTab?.("Stories")} className="min-h-10 rounded-xl px-3 text-sm font-semibold text-[#0b57d0] hover:bg-white">Open Stories →</button></div><div className="mt-3 flex flex-wrap gap-2">{words.slice(0, 5).map((item) => <span key={item.id} className="rounded-full border border-[#d3e3fd] bg-white px-3 py-1.5 text-xs font-semibold text-[#365C58]">{item.artikel ? `${item.artikel} ` : ""}{item.word}</span>)}{!words.length && <span className="text-xs text-[#6F7775]">Add a word to start this queue.</span>}</div></div>
           </div>
         )}
       </div>
 
       {!reviewPage && activeView === "vault" && sentenceExplanations.length > 0 && <section className="rounded-2xl border border-[#E5E7EB] bg-white p-4">
         <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="text-sm font-bold text-[#111827]">Your texts</h3><p className="mt-1 text-xs text-[#6B7280]">Reopen a saved explanation without generating it again.</p></div>{sentenceExplanations.length > 5 && <button type="button" onClick={() => { setShowAllTexts(!showAllTexts); setTextQuery(""); setTextPage(1); }} className="text-sm font-semibold text-teal-700 underline">{showAllTexts ? "Show recent texts" : `View all ${sentenceExplanations.length} texts`}</button>}</div>
-        {showAllTexts && <label className="mt-3 block text-xs font-semibold text-[#374151]">Search your texts<input value={textQuery} onChange={(event) => { setTextQuery(event.target.value); setTextPage(1); }} placeholder="Search text or translation" className="mt-1 block w-full rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm outline-none focus:border-[#176c5f]" /></label>}
+        {showAllTexts && <label className="mt-3 block text-xs font-semibold text-[#374151]">Search your texts<input value={textQuery} onChange={(event) => { setTextQuery(event.target.value); setTextPage(1); }} placeholder="Search text or translation" className="mt-1 block w-full rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm outline-none focus:border-[#1a73e8]" /></label>}
         <div className="mt-3 flex flex-wrap gap-2">{visibleTexts.map((item) => <button key={item.id} onClick={() => onExplainSentence(item.original)} className="max-w-full truncate rounded-full border border-emerald-200 bg-emerald-50 px-3 py-2 text-left text-xs font-semibold text-emerald-900">{item.original}</button>)}</div>
         {showAllTexts && (matchingTexts.length ? <p className="mt-3 text-xs text-[#6B7280]" aria-live="polite">{matchingTexts.length} {matchingTexts.length === 1 ? "text" : "texts"} · Page {currentTextPage} of {textPageCount}</p> : <p role="status" className="mt-3 text-sm text-[#6B7280]">No texts match your search.</p>)}
         {showAllTexts && textPageCount > 1 && <TextPagination page={currentTextPage} pageCount={textPageCount} onPageChange={setTextPage} />}
@@ -3974,16 +3973,16 @@ function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabW
         <>
         <div className="relative">
           <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#9CA3AF]" />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search word, translation, or tag..." className="w-full rounded-2xl border border-[#E5E7EB] bg-white py-3 pl-10 pr-4 text-sm outline-none focus:border-[#176c5f] focus:shadow-[0_0_0_3px_rgba(23,108,95,0.12)]" />
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search word, translation, or tag..." className="w-full rounded-2xl border border-[#E5E7EB] bg-white py-3 pl-10 pr-4 text-sm outline-none focus:border-[#1a73e8] focus:shadow-[0_0_0_3px_rgba(23,108,95,0.12)]" />
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {["All", "Learning", "Learned", "Due Today", "New", "Hard", "By Tag", "Nouns", "Verbs", "Adjectives"].map((option) => (
-            <button key={option} onClick={() => setFilter(option)} className={`rounded-full border px-3 py-2 text-xs font-bold ${filter === option ? "border-[#176c5f] bg-[#176c5f] text-white" : "border-[#E5E7EB] bg-white text-[#6B7280]"}`}>{option}</button>
+          {["All", "New", "Fading", "Growing", "Strong", "Nouns", "Verbs", "Adjectives", "By Tag"].map((option) => (
+            <button key={option} onClick={() => setFilter(option)} className={`rounded-full border px-3 py-2 text-xs font-bold ${filter === option ? "border-[#1a73e8] bg-[#1a73e8] text-white" : "border-[#E5E7EB] bg-white text-[#6B7280]"}`}>{option}</button>
           ))}
           {filter === "By Tag" && <select aria-label="Filter by tag" value={tagFilter} onChange={(e) => setTagFilter(e.target.value)} className="rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 text-xs font-bold text-[#374151]"><option value="">All tagged words</option>{availableTags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}</select>}
-          <button onClick={() => { setDraft(null); setSavedDrafts([]); setError(""); setModal(true); }} className="inline-flex items-center gap-1 rounded-xl bg-[#176c5f] px-3 py-2 text-xs font-bold text-white hover:bg-[#10574d]"><Plus size={14} /> Add word</button>
+          <button onClick={() => { setDraft(null); setSavedDrafts([]); setError(""); setModal(true); }} className="inline-flex items-center gap-1 rounded-xl bg-[#1a73e8] px-3 py-2 text-xs font-bold text-white hover:bg-[#1558c0]"><Plus size={14} /> Add word</button>
           <select aria-label="Sort words" value={sort} onChange={(e) => setSort(e.target.value)} className="ml-auto rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 text-xs font-bold text-[#374151] outline-none">
-            {["Due first", "Recently added", "Alphabetical", "Most lapsed"].map((option) => <option key={option}>{option}</option>)}
+            {["Recently added", "Weakest first", "Alphabetical"].map((option) => <option key={option}>{option}</option>)}
           </select>
         </div>
         {filtered.length > pageSize && renderPagination()}
@@ -4001,10 +4000,10 @@ function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabW
                   <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-bold uppercase text-gray-700">{item.wordType}</span>
                 </div>
                 <h3 className="text-lg font-bold leading-tight text-[#111827]"><button onClick={() => setDetailWord(item)} className="rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500" aria-label={`Open details for ${item.artikel ? `${item.artikel} ` : ""}${item.word}`}>{item.word}</button></h3>
-                <p className="mt-1 text-sm font-medium text-[#176c5f]">{item.translation}</p>
+                <p className="mt-1 text-sm font-medium text-[#1a73e8]">{item.translation}</p>
               </div>
               <div className="flex items-center gap-1">
-                <button onClick={(e) => { e.stopPropagation(); speak(item.word, 0.85); }} className="rounded-lg p-1.5 text-[#176c5f] transition hover:bg-teal-50" aria-label={`Hear ${item.word}`} title="Hear word">
+                <button onClick={(e) => { e.stopPropagation(); speak(item.word, 0.85); }} className="rounded-lg p-1.5 text-[#1a73e8] transition hover:bg-teal-50" aria-label={`Hear ${item.word}`} title="Hear word">
                   <Volume2 size={16} />
                 </button>
                 <button onClick={(e) => { e.stopPropagation(); setDeleteTarget(item); }} className="rounded-lg p-1.5 text-[#6B7280] transition hover:bg-red-50 hover:text-red-600" aria-label={`Delete ${item.word}`} title="Delete word">
@@ -4017,12 +4016,7 @@ function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabW
             {item.contexts?.[0]?.translation && <p className="mt-1 text-xs italic leading-relaxed text-[#9CA3AF] [display:-webkit-box] [-webkit-line-clamp:2] [-webkit-box-orient:vertical] overflow-hidden">{item.contexts[0].translation}</p>}
             <div className="mt-4 flex items-center justify-between">
               <span className="text-[10px] font-bold uppercase tracking-wide text-[#9CA3AF]">{item.addedAt ? `Added ${item.addedAt}` : "Date unknown"}</span>
-              {item.srsDue && item.srsDue <= todayKey && (
-                <span className="rounded-full border border-amber-300 bg-amber-100 px-2.5 py-1 text-[10px] font-bold text-amber-800">Due</span>
-              )}
-              {item.srsReps > 0 && item.srsDue > todayKey && (
-                <span className="rounded-full border border-emerald-300 bg-emerald-100 px-2.5 py-1 text-[10px] font-bold text-emerald-800">Next {item.srsDue}</span>
-              )}
+              <span className={`dm-strength dm-status-${statusOf(item, todayKey)}`}>{STATUS_LABELS[statusOf(item, todayKey)]}<StrengthBadge word={item} today={todayKey} /></span>
             </div>
           </MotionArticle>
         ))}
@@ -4057,12 +4051,12 @@ function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabW
               <h3 className="text-lg font-semibold">Add vocabulary</h3>
               <button onClick={() => { setModal(false); setDraft(null); setSavedDrafts([]); setListChoice(false); setError(""); }} disabled={listBusy} className="rounded-xl p-1 hover:bg-neutral-100 disabled:opacity-50" aria-label="Close add vocabulary"><X size={18} /></button>
             </div>
-            <textarea value={word} disabled={listBusy} rows={2} aria-label="Word, phrase, list, or sentence" onChange={(e) => { setWord(e.target.value); setListChoice(false); }} onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !listChoice) { e.preventDefault(); addWord(); } }} placeholder="English or German word, or German sentence" className="mt-4 w-full rounded-xl border border-[#E5E7EB] px-3 py-3 text-sm outline-none focus:shadow-[0_0_0_3px_rgba(23,108,95,0.15)]" />
+            <textarea value={word} disabled={listBusy} rows={2} aria-label="Word, phrase, list, or sentence" onChange={(e) => { setWord(e.target.value); setListChoice(false); }} onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !listChoice) { e.preventDefault(); addWord(); } }} placeholder="English or German word, or German sentence" className="mt-4 w-full rounded-xl border border-[#E5E7EB] px-3 py-3 text-sm outline-none focus:shadow-[0_0_0_3px_rgba(26,115,232,0.18)]" />
             {duplicate && <button onClick={() => { setDetailWord(duplicate); setModal(false); }} className="mt-3 rounded-xl bg-amber-50 p-3 text-left text-sm font-semibold text-amber-700">This word is already in your vault. Open existing entry.</button>}
             {error && <p className="mt-3 text-sm text-[#F43F5E]">{error}</p>}
             {listChoice && <BulkWordPreview text={word} apiKey={apiKey} vocabWords={words} setVocabWords={setVocabWords} onBusyChange={setListBusy} onBack={() => setListChoice(false)} onWhole={() => saveAndOpenWord({ word: word.trim(), wordType: "phrase", translation: "", sourceContext: word.trim(), tags: ["saved as entered"] }, "Full text saved to Words.")} onExplain={() => { const original = word.trim(); setListChoice(false); setModal(false); onExplainSentence(original); }} />}
             {!draft && !listChoice && <MotionButton whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }} onClick={addWord} disabled={loading} className={`${primaryButton} mt-4 w-full`}>{loading ? <SkeletonText label="Einen Moment..." /> : "Look up word"}</MotionButton>}
-            {loading && <div className="mt-4 h-24 animate-pulse rounded-2xl bg-[#F8F7F4]" />}
+            {loading && <div className="mt-4 h-24 animate-pulse rounded-2xl bg-[#f6f8fc]" />}
             {savedDrafts.length > 1 && (
               <div className="mt-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-3">
                 <p className="text-xs font-bold uppercase tracking-wide text-emerald-700">Saved from sentence</p>
@@ -4193,7 +4187,7 @@ function FrequencyDeck({ vocabWords, setVocabWords, frequencyWords }) {
           <p className="truncate text-sm font-bold text-[#111827]">{item.a ? `${item.a} ` : ""}{item.w} <span className="font-medium text-[#6B7280]">— {item.t}</span></p>
           <p className="truncate text-xs italic text-[#9CA3AF]">{item.s}</p>
         </div>
-        <button onClick={() => speak(item.a ? `${item.a} ${item.w}` : item.w, 0.85)} className="rounded-lg p-1.5 text-[#176c5f] hover:bg-teal-50" title="Hear it"><Volume2 size={15} /></button>
+        <button onClick={() => speak(item.a ? `${item.a} ${item.w}` : item.w, 0.85)} className="rounded-lg p-1.5 text-[#1a73e8] hover:bg-teal-50" title="Hear it"><Volume2 size={15} /></button>
         <button
           onClick={() => setKnown((current) => ({ ...current, [i]: !current[i] }))}
           className={`rounded-lg p-1.5 ${known[i] ? "bg-emerald-500 text-white" : "text-[#9CA3AF] hover:bg-emerald-50 hover:text-emerald-600"}`}
@@ -4202,7 +4196,7 @@ function FrequencyDeck({ vocabWords, setVocabWords, frequencyWords }) {
         <button
           onClick={() => addToVault(item, i)}
           disabled={vaulted}
-          className={`rounded-lg p-1.5 ${vaulted ? "text-emerald-500" : "text-[#176c5f] hover:bg-teal-50"}`}
+          className={`rounded-lg p-1.5 ${vaulted ? "text-emerald-500" : "text-[#1a73e8] hover:bg-teal-50"}`}
           title={vaulted ? "In your vault" : "Add to vault for review"}
         >{vaulted ? <Check size={15} /> : <Plus size={15} />}</button>
       </div>
@@ -4230,13 +4224,13 @@ function FrequencyDeck({ vocabWords, setVocabWords, frequencyWords }) {
           {markedKnownIndices.length > 0 && <button disabled={!dueKnownIndices.length} onClick={() => setKnownQuiz(dueKnownIndices)} className="rounded-full border border-teal-200 bg-teal-50 px-4 py-3 text-sm font-bold text-teal-800 hover:bg-teal-100 disabled:cursor-not-allowed disabled:opacity-50">Quiz marked known · {dueKnownIndices.length} due</button>}
         </div>
         <div className="mt-3 h-3 w-full overflow-hidden rounded-full bg-[#F3F4F6]">
-          <div className="h-full rounded-full bg-gradient-to-r from-[#176c5f] to-[#10B981] transition-all" style={{ width: `${Math.max(percent, 1)}%` }} />
+          <div className="h-full rounded-full bg-gradient-to-r from-[#1a73e8] to-[#10B981] transition-all" style={{ width: `${Math.max(percent, 1)}%` }} />
         </div>
         <p className="mt-2 text-xs text-[#9CA3AF]">This curated set is a useful starting point for everyday German, not a complete measure of what you can understand. Mark words you know or add them to your vault for review.</p>
       </div>
       <div className="relative">
         <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#9CA3AF]" />
-        <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search all 1000 words (German or English)..." className="w-full rounded-2xl border border-[#E5E7EB] bg-white py-3 pl-10 pr-4 text-sm outline-none focus:border-[#176c5f] focus:shadow-[0_0_0_3px_rgba(23,108,95,0.12)]" />
+        <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search all 1000 words (German or English)..." className="w-full rounded-2xl border border-[#E5E7EB] bg-white py-3 pl-10 pr-4 text-sm outline-none focus:border-[#1a73e8] focus:shadow-[0_0_0_3px_rgba(23,108,95,0.12)]" />
       </div>
       {searchResults ? (
         <div className="space-y-1.5">
@@ -4323,7 +4317,7 @@ function KnownFrequencyQuiz({ frequencyWords, items, progress, setProgress, onCl
       <p className="text-xs font-bold uppercase tracking-wide text-teal-700">{direction === RECALL_DIRECTIONS.GERMAN_TO_MEANING ? "German → meaning" : "Meaning → German"}</p>
       <p className="mt-2 text-2xl font-bold">{challenge.prompt}</p>
       {direction === RECALL_DIRECTIONS.CUE_TO_GERMAN && challenge.requiresArticle && <p className="mt-1 text-xs text-[#6B7280]">Include the noun article.</p>}
-      {challenge.context && <div className="mt-3 rounded-xl bg-[#F8F7F4] p-3 text-left text-sm">{direction === RECALL_DIRECTIONS.CUE_TO_GERMAN ? <><p className="text-xs font-bold uppercase tracking-wide text-[#6B7280]">Situation</p><p className="mt-1">{challenge.context.translation || "Use the meaning above in this example."}</p><p className="mt-2 font-semibold">{challenge.clozeSentence || "German example is revealed after your answer."}</p></> : <p className="font-semibold">{challenge.context.sentence}</p>}</div>}
+      {challenge.context && <div className="mt-3 rounded-xl bg-[#f6f8fc] p-3 text-left text-sm">{direction === RECALL_DIRECTIONS.CUE_TO_GERMAN ? <><p className="text-xs font-bold uppercase tracking-wide text-[#6B7280]">Situation</p><p className="mt-1">{challenge.context.translation || "Use the meaning above in this example."}</p><p className="mt-2 font-semibold">{challenge.clozeSentence || "German example is revealed after your answer."}</p></> : <p className="font-semibold">{challenge.context.sentence}</p>}</div>}
       <form onSubmit={(event) => { event.preventDefault(); setChecked(true); }} className="mt-5 flex flex-col gap-3 sm:flex-row">
         <input value={answer} onChange={(event) => { setAnswer(event.target.value); setChecked(false); }} disabled={checked} aria-label="Your answer" placeholder="Type the complete answer" className="min-w-0 flex-1 rounded-xl border border-[#D1D5DB] px-4 py-3 outline-none focus:ring-2 focus:ring-teal-200" />
         {!checked && <button disabled={!answer.trim()} className={`${primaryButton} disabled:opacity-50`}>Check</button>}
@@ -4409,7 +4403,7 @@ function ReviewSession({ deck, setDeck, vocabWords, setVocabWords, savedSentence
         <h2 className="text-2xl font-bold">Session complete</h2>
         <p className="mt-2 text-sm text-[#6B7280]">{reviewed} ratings saved · next due {nextDue}</p>
         <div className="mt-5 grid grid-cols-4 gap-2">
-          {Object.entries(stats).map(([label, count]) => <div key={label} className="rounded-xl bg-[#F8F7F4] p-3"><p className="text-lg font-bold">{count}</p><p className="text-xs text-[#6B7280]">{label}</p></div>)}
+          {Object.entries(stats).map(([label, count]) => <div key={label} className="rounded-xl bg-[#f6f8fc] p-3"><p className="text-lg font-bold">{count}</p><p className="text-xs text-[#6B7280]">{label}</p></div>)}
         </div>
         <button onClick={() => setDeck(null)} className={`${primaryButton} mt-6`}>{reviewPage ? "Back to review" : "Back to vocab"}</button>
       </div>
@@ -4427,7 +4421,7 @@ function ReviewSession({ deck, setDeck, vocabWords, setVocabWords, savedSentence
         <p className="text-xs font-bold uppercase tracking-wide text-teal-700">{card.reviewType === "sentence" ? "Saved sentence · German → meaning" : direction === RECALL_DIRECTIONS.GERMAN_TO_MEANING ? "German → meaning" : "Meaning or situation → German"}</p>
         <h3 className="mt-3 text-2xl font-bold">{challenge?.prompt || "No answer cue available"}</h3>
         {direction === RECALL_DIRECTIONS.CUE_TO_GERMAN && challenge?.requiresArticle && <p className="mt-2 text-xs font-semibold text-[#6B7280]">Include der, die, or das.</p>}
-        {challenge?.context && card.reviewType !== "sentence" && <div className="mx-auto mt-4 max-w-xl rounded-xl bg-[#F8F7F4] p-3 text-left text-sm">{direction === RECALL_DIRECTIONS.CUE_TO_GERMAN ? <><p className="text-xs font-bold uppercase tracking-wide text-[#6B7280]">Situation</p><p className="mt-1">{challenge.context.translation || "Use the meaning above in this example."}</p><p className="mt-2 font-semibold">{challenge.clozeSentence || "German example is revealed after your answer."}</p></> : <p className="font-semibold">{challenge.context.sentence}</p>}</div>}
+        {challenge?.context && card.reviewType !== "sentence" && <div className="mx-auto mt-4 max-w-xl rounded-xl bg-[#f6f8fc] p-3 text-left text-sm">{direction === RECALL_DIRECTIONS.CUE_TO_GERMAN ? <><p className="text-xs font-bold uppercase tracking-wide text-[#6B7280]">Situation</p><p className="mt-1">{challenge.context.translation || "Use the meaning above in this example."}</p><p className="mt-2 font-semibold">{challenge.clozeSentence || "German example is revealed after your answer."}</p></> : <p className="font-semibold">{challenge.context.sentence}</p>}</div>}
         <form onSubmit={(event) => { event.preventDefault(); setChecked(true); focusNext.current = "rating"; }} className="mx-auto mt-6 flex max-w-xl flex-col gap-3 sm:flex-row">
           <input autoComplete="off" autoCapitalize="none" value={answer} onChange={(event) => { setAnswer(event.target.value); setChecked(false); }} disabled={checked} aria-label="Your answer" placeholder={direction === RECALL_DIRECTIONS.GERMAN_TO_MEANING ? "Type the whole meaning" : "Type the whole German word or phrase"} className="min-w-0 flex-1 rounded-xl border border-[#D1D5DB] px-4 py-3 text-base outline-none focus:border-teal-500 focus:ring-2 focus:ring-teal-200" />
           {!checked && <button type="submit" disabled={!answer.trim()} className={`${primaryButton} disabled:cursor-not-allowed`}>Check answer</button>}
@@ -4438,10 +4432,10 @@ function ReviewSession({ deck, setDeck, vocabWords, setVocabWords, savedSentence
         </div>}
         {(checked || revealed) && card.reviewType !== "sentence" && challenge?.context?.sentence && <p className="mt-3 text-left text-sm text-[#374151]">Example: {challenge.context.sentence}{challenge.context.translation && <span className="block text-[#6B7280]">{challenge.context.translation}</span>}</p>}
         {(checked || revealed) && <p className="mt-4 text-left text-sm text-[#6B7280]">Memory trick: {card.memoryTip || getMemoryTip(card.word, card.translation, card.contexts?.[0]?.sentence)}</p>}
-        {(checked || revealed) && card.reviewType !== "sentence" && card.forms && <div className="mt-3 rounded-xl bg-[#F8F7F4] p-3 text-left text-sm"><p className="font-semibold">Forms</p>{Object.entries(card.forms).map(([label, form]) => <p key={label} className="mt-1">{label}: {form}</p>)}</div>}
+        {(checked || revealed) && card.reviewType !== "sentence" && card.forms && <div className="mt-3 rounded-xl bg-[#f6f8fc] p-3 text-left text-sm"><p className="font-semibold">Forms</p>{Object.entries(card.forms).map(([label, form]) => <p key={label} className="mt-1">{label}: {form}</p>)}</div>}
         {!checked && !revealed && <button ref={revealButtonRef} onClick={() => { setRevealed(true); focusNext.current = "rating"; }} className="mt-4 min-h-10 rounded-xl border border-[#DAD7CF] px-4 text-sm font-semibold">Reveal answer</button>}
       </div>
-      {(checked || revealed) && <div className="sticky bottom-[calc(3.75rem+env(safe-area-inset-bottom))] z-10 grid grid-cols-2 gap-2 bg-[#F8F7F4]/95 py-2 backdrop-blur sm:bottom-0 sm:grid-cols-4">{[["Again", 0, "bg-red-100 text-red-700"], ["Hard", 1, "bg-amber-100 text-amber-700"], ["Good", 2, "bg-blue-100 text-blue-700"], ["Easy", 3, "bg-green-100 text-green-700"]].map(([label, rating, cls], buttonIndex) => <button key={label} ref={buttonIndex === 0 ? ratingButtonRef : undefined} onClick={() => rate(rating)} className={`min-h-12 rounded-xl py-3 text-sm font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${cls}`} aria-label={`${label} rating; ${Number(rating) + 1}`}>{label} <span className="text-xs opacity-70">{Number(rating) + 1}</span></button>)}</div>}
+      {(checked || revealed) && <div className="sticky bottom-[calc(3.75rem+env(safe-area-inset-bottom))] z-10 grid grid-cols-2 gap-2 bg-[#f6f8fc]/95 py-2 backdrop-blur sm:bottom-0 sm:grid-cols-4">{[["Again", 0, "bg-red-100 text-red-700"], ["Hard", 1, "bg-amber-100 text-amber-700"], ["Good", 2, "bg-blue-100 text-blue-700"], ["Easy", 3, "bg-green-100 text-green-700"]].map(([label, rating, cls], buttonIndex) => <button key={label} ref={buttonIndex === 0 ? ratingButtonRef : undefined} onClick={() => rate(rating)} className={`min-h-12 rounded-xl py-3 text-sm font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${cls}`} aria-label={`${label} rating; ${Number(rating) + 1}`}>{label} <span className="text-xs opacity-70">{Number(rating) + 1}</span></button>)}</div>}
       <button onClick={() => setDeck(null)} className="text-sm text-[#6B7280] underline">Exit review</button>
     </div>
   );
@@ -4530,11 +4524,11 @@ function WordDetail({ word, notice = "", allWords, onClose, onUpdate, onQuickAdd
   };
 
   return (
-    <div className="studio-word-detail fixed inset-0 z-40 overflow-y-auto bg-[#F6F8F5]">
+    <div className="studio-word-detail fixed inset-0 z-40 overflow-y-auto bg-[#f6f8fc]">
       <div className="mx-auto max-w-4xl px-4 py-6">
         <div className="sticky top-0 z-10 -mx-4 mb-5 flex items-center justify-between border-b border-[#E5E7EB] bg-white/90 px-4 py-3 backdrop-blur">
           <button onClick={onClose} className="rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm font-semibold">Back</button>
-          <button onClick={() => onReview(word)} className={primaryButton}>Review this word</button>
+          <span className="dm-muted">{STATUS_LABELS[statusOf(word, todayKey)]} · strength {strengthOf(word, todayKey)}%</span>
         </div>
         <header className="rounded-3xl border border-[#E5E7EB] bg-white p-5 shadow-sm">
           {notice && <p role="status" className="mb-3 text-sm font-semibold text-emerald-700">{notice}</p>}
@@ -4552,9 +4546,10 @@ function WordDetail({ word, notice = "", allWords, onClose, onUpdate, onQuickAdd
           {word.formYouMet && <div className="mt-4 rounded-xl bg-[#f8faf7] p-3"><p className="text-[11px] font-bold uppercase tracking-wide text-[#85838E]">Form you met</p><p className="mt-1 font-semibold">{word.formYouMet}<span className="ml-2 text-sm font-normal text-[#777580]">{word.formYouMetLabel}</span></p></div>}
         </header>
         <section className="mt-3 rounded-3xl border border-teal-100 bg-teal-50/50 p-5"><h3 className="text-[11px] font-bold uppercase tracking-wide text-teal-600">Meaning</h3><p className="mt-2 text-lg font-semibold text-[#24222C]">{word.translation || "Meaning not available"}</p>{word.shortDefinition && <p className="mt-1 text-sm leading-6 text-[#686671]">{word.shortDefinition}</p>}</section>
+        <MySentence word={word} today={todayKey} ai={apiKey && apiKey !== "offline-mode" ? (messages) => callOpenAI(apiKey, messages) : null} saved={word.mySentences || []} onSave={(entry) => onUpdate({ ...recordMeeting(word, entry.correct === false ? "wrong" : entry.correct ? "right" : "story", todayKey), mySentences: [entry, ...(word.mySentences || [])].slice(0, 20) })} onRemove={(index) => onUpdate({ ...word, mySentences: (word.mySentences || []).filter((_, i) => i !== index) })} />
         {(addedMsg || existsMsg) && <p role="status" className={`mt-3 text-sm font-semibold ${addedMsg ? "text-emerald-700" : "text-amber-700"}`}>{addedMsg || existsMsg}</p>}
         <nav role="tablist" aria-label="Word details" className="sticky top-14 z-10 mt-5 flex gap-1 overflow-x-auto rounded-2xl border border-[#E5E7EB] bg-white p-1 shadow-sm" onKeyDown={(event) => { if (!["ArrowRight", "ArrowLeft"].includes(event.key)) return; event.preventDefault(); const tabs = ["Overview", "Grammar", "Examples", "Related", "AI", "Notes", "Progress"]; const next = (tabs.indexOf(detailTab) + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length; setDetailTab(tabs[next]); event.currentTarget.querySelectorAll('[role="tab"]')[next]?.focus(); }}>
-          {["Overview", "Grammar", "Examples", "Related", "AI", "Notes", "Progress"].map((tab) => <button key={tab} type="button" role="tab" tabIndex={detailTab === tab ? 0 : -1} aria-selected={detailTab === tab} onClick={() => setDetailTab(tab)} className={`shrink-0 rounded-xl px-3 py-2.5 text-sm font-semibold ${detailTab === tab ? "bg-teal-500 text-white shadow-sm" : "text-[#6B7280] hover:bg-[#F8F7F4]"}`}>{tab}</button>)}
+          {["Overview", "Grammar", "Examples", "Related", "AI", "Notes", "Progress"].map((tab) => <button key={tab} type="button" role="tab" tabIndex={detailTab === tab ? 0 : -1} aria-selected={detailTab === tab} onClick={() => setDetailTab(tab)} className={`shrink-0 rounded-xl px-3 py-2.5 text-sm font-semibold ${detailTab === tab ? "bg-teal-500 text-white shadow-sm" : "text-[#6B7280] hover:bg-[#f6f8fc]"}`}>{tab}</button>)}
         </nav>
         {wordToast && <p role="status" className="mt-3 text-sm font-semibold text-emerald-700">{wordToast}</p>}
         {detailTab === "Overview" && <section className="mt-5 space-y-4 rounded-2xl border border-[#E5E7EB] bg-white p-4"><div className="rounded-xl bg-[#f5f9f4] p-3"><h3 className="text-xs font-bold uppercase tracking-wide text-teal-600">Forms</h3>{word.forms ? <div className="mt-2 grid gap-2 sm:grid-cols-3">{Object.entries(word.forms).filter(([label]) => !/separable|regularity|reflexive/i.test(label)).slice(0, 4).map(([label, form]) => <div key={label}><p className="text-xs text-[#777580]">{label}</p><p className="font-semibold">{form}</p></div>)}</div> : word.wordType === "noun" ? <p className="mt-2 text-sm">{word.artikel ? `${word.artikel} ${word.word}` : "Article not saved"}{word.plural ? ` · plural: ${word.plural}` : ""}</p> : <p className="mt-2 text-sm text-[#6B7280]">No forms saved yet.</p>}</div>
@@ -4563,10 +4558,10 @@ function WordDetail({ word, notice = "", allWords, onClose, onUpdate, onQuickAdd
           <div className="rounded-xl border border-amber-200 bg-amber-50 p-3"><p className="text-xs font-bold uppercase text-amber-800">Memory tip</p><p className="mt-1 text-sm text-amber-950">{word.memoryTip || getMemoryTip(word.word, word.translation, word.contexts?.[0]?.sentence)}</p></div>
           <div className="flex flex-wrap gap-2">{(word.wordFamily || []).map((member, i) => <button key={i} onClick={() => addFamilyWord(member)} className="rounded-full border border-[#E5E7EB] bg-white px-3 py-1 text-xs font-semibold hover:bg-teal-50 hover:border-teal-300">{member.word} · {member.type}</button>)}</div>
         </section>}
-        {detailTab === "Grammar" && <section className="mt-5 rounded-2xl border border-[#E5E7EB] bg-white p-4"><h3 className="font-bold">Grammar</h3>{word.wordType === "noun" ? <div className="mt-3 grid gap-3 sm:grid-cols-2"><p className="rounded-xl bg-[#F8F7F4] p-3">Article <strong className="ml-2">{word.artikel || "Not saved"}</strong></p><p className="rounded-xl bg-[#F8F7F4] p-3">Plural <strong className="ml-2">{word.plural || "Not saved"}</strong></p></div> : <div className="mt-3 grid gap-3 sm:grid-cols-2">{Object.entries(word.forms || {}).map(([label, form]) => <p key={label} className="rounded-xl bg-[#F8F7F4] p-3"><span className="text-xs text-[#6B7280]">{label}</span><strong className="mt-1 block">{form}</strong></p>)}{!word.forms && <p className="text-sm text-[#6B7280]">No grammatical forms saved. Nothing has been inferred.</p>}</div>}</section>}
+        {detailTab === "Grammar" && <section className="mt-5 rounded-2xl border border-[#E5E7EB] bg-white p-4"><h3 className="font-bold">Grammar</h3>{word.wordType === "noun" ? <div className="mt-3 grid gap-3 sm:grid-cols-2"><p className="rounded-xl bg-[#f6f8fc] p-3">Article <strong className="ml-2">{word.artikel || "Not saved"}</strong></p><p className="rounded-xl bg-[#f6f8fc] p-3">Plural <strong className="ml-2">{word.plural || "Not saved"}</strong></p></div> : <div className="mt-3 grid gap-3 sm:grid-cols-2">{Object.entries(word.forms || {}).map(([label, form]) => <p key={label} className="rounded-xl bg-[#f6f8fc] p-3"><span className="text-xs text-[#6B7280]">{label}</span><strong className="mt-1 block">{form}</strong></p>)}{!word.forms && <p className="text-sm text-[#6B7280]">No grammatical forms saved. Nothing has been inferred.</p>}</div>}</section>}
         {detailTab === "Notes" && <section className="mt-5 space-y-3 rounded-2xl border border-[#E5E7EB] bg-white p-4"><h3 className="font-bold">Your note</h3><textarea value={note} onChange={(event) => setNote(event.target.value)} rows={4} placeholder="Write a personal note…" className="w-full rounded-xl border border-[#E5E7EB] p-3 text-sm"/><button onClick={() => { onUpdate({ ...word, note }); setWordToast("Note saved."); }} className={primaryButton}>Save note</button><button onClick={() => { onUpdate({ ...word, archived: !word.archived }); setWordToast(word.archived ? "Word restored to active learning." : "Word archived as known."); }} className={`${secondaryButton} ml-2`}>{word.archived ? "Return to learning" : "I know this word"}</button><button onClick={() => onDelete(word)} className="ml-2 rounded-xl border border-rose-200 px-4 py-2 text-sm font-semibold text-rose-700">Delete word…</button></section>}
-        {detailTab === "Progress" && <section className="mt-5 rounded-2xl border border-[#E5E7EB] bg-white p-4"><h3 className="font-bold">Learning progress</h3><div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">{[["Mastery", (word.srsReps || 0) >= 5 && (word.srsInterval || 0) >= 21 ? "Learned" : (word.srsReps || 0) ? "Learning" : "New"], ["Next review", word.srsDue || "Not scheduled"], ["Reviews completed", (word.reviewHistory || []).length], ["Times forgotten", word.srsLapses || 0], ["Examples", (word.contexts || []).filter((ctx) => ctx.sentence).length]].map(([label, value]) => <div key={label} className="rounded-xl bg-[#F8F7F4] p-3"><p className="text-xs text-[#6B7280]">{label}</p><p className="mt-1 font-semibold">{value}</p></div>)}</div><h4 className="mt-5 font-semibold">Review timeline</h4>{word.reviewHistory?.length ? <ol className="mt-2 space-y-2">{word.reviewHistory.map((item, index) => <li key={`${item.date}-${index}`} className="border-l-2 border-emerald-300 pl-3 text-sm">{item.date} · {item.rating}</li>)}</ol> : <p className="mt-2 text-sm text-[#6B7280]">No review history yet.</p>}</section>}
-        {detailTab === "AI" && <section className="mt-5 rounded-2xl border border-[#E5E7EB] bg-white p-4"><h3 className="font-bold">Practice with Lena</h3><div className="mt-3 flex flex-wrap gap-2">{["Explain simply", "Memory trick", "More examples", "Quiz me"].map((action) => <button key={action} disabled={loading} onClick={() => runWordAction(action)} className={secondaryButton}>{action}</button>)}</div>{loading && <p className="mt-3 text-sm text-[#6B7280]">Lena is thinking…</p>}{quizData ? <div className="mt-4 rounded-xl bg-emerald-50 p-4"><p className="font-semibold">{quizData.question}</p><input value={quizAnswer} onChange={(event) => setQuizAnswer(event.target.value)} className="mt-3 w-full rounded-lg border bg-white p-2" placeholder="Your answer"/><button onClick={() => setAiOutput(JSON.stringify({ ...quizData, feedback: normalize(quizAnswer) === normalize(quizData.answer) ? "Correct — well done." : `Not quite. ${quizData.explanation || `The answer is ${quizData.answer}.`}` }))} className="mt-2 rounded-lg bg-emerald-700 px-3 py-2 text-sm font-semibold text-white">Check answer</button>{quizData.feedback && <p className="mt-2 text-sm">{quizData.feedback}</p>}</div> : aiOutput && <p className="mt-4 whitespace-pre-wrap rounded-xl bg-[#F8F7F4] p-3 text-sm leading-6">{aiOutput}</p>}{error && <p role="alert" className="mt-3 text-sm text-rose-600">{error}</p>}</section>}
+        {detailTab === "Progress" && <section className="mt-5 rounded-2xl border border-[#E5E7EB] bg-white p-4"><h3 className="font-bold">Learning progress</h3><div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">{[["Mastery", (word.srsReps || 0) >= 5 && (word.srsInterval || 0) >= 21 ? "Learned" : (word.srsReps || 0) ? "Learning" : "New"], ["Next review", word.srsDue || "Not scheduled"], ["Reviews completed", (word.reviewHistory || []).length], ["Times forgotten", word.srsLapses || 0], ["Examples", (word.contexts || []).filter((ctx) => ctx.sentence).length]].map(([label, value]) => <div key={label} className="rounded-xl bg-[#f6f8fc] p-3"><p className="text-xs text-[#6B7280]">{label}</p><p className="mt-1 font-semibold">{value}</p></div>)}</div><h4 className="mt-5 font-semibold">Review timeline</h4>{word.reviewHistory?.length ? <ol className="mt-2 space-y-2">{word.reviewHistory.map((item, index) => <li key={`${item.date}-${index}`} className="border-l-2 border-emerald-300 pl-3 text-sm">{item.date} · {item.rating}</li>)}</ol> : <p className="mt-2 text-sm text-[#6B7280]">No review history yet.</p>}</section>}
+        {detailTab === "AI" && <section className="mt-5 rounded-2xl border border-[#E5E7EB] bg-white p-4"><h3 className="font-bold">Practice with Lena</h3><div className="mt-3 flex flex-wrap gap-2">{["Explain simply", "Memory trick", "More examples", "Quiz me"].map((action) => <button key={action} disabled={loading} onClick={() => runWordAction(action)} className={secondaryButton}>{action}</button>)}</div>{loading && <p className="mt-3 text-sm text-[#6B7280]">Lena is thinking…</p>}{quizData ? <div className="mt-4 rounded-xl bg-emerald-50 p-4"><p className="font-semibold">{quizData.question}</p><input value={quizAnswer} onChange={(event) => setQuizAnswer(event.target.value)} className="mt-3 w-full rounded-lg border bg-white p-2" placeholder="Your answer"/><button onClick={() => setAiOutput(JSON.stringify({ ...quizData, feedback: normalize(quizAnswer) === normalize(quizData.answer) ? "Correct — well done." : `Not quite. ${quizData.explanation || `The answer is ${quizData.answer}.`}` }))} className="mt-2 rounded-lg bg-emerald-700 px-3 py-2 text-sm font-semibold text-white">Check answer</button>{quizData.feedback && <p className="mt-2 text-sm">{quizData.feedback}</p>}</div> : aiOutput && <p className="mt-4 whitespace-pre-wrap rounded-xl bg-[#f6f8fc] p-3 text-sm leading-6">{aiOutput}</p>}{error && <p role="alert" className="mt-3 text-sm text-rose-600">{error}</p>}</section>}
         {detailTab === "Related" && <section className="mt-5 rounded-2xl border border-[#E5E7EB] bg-white p-4"><div className="flex items-center justify-between"><h3 className="font-bold">Related words</h3><button onClick={loadRelated} disabled={loading} className={secondaryButton}>{loading ? "Loading…" : "Find related words"}</button></div>{related && ["synonyms", "opposites", "family"].map((group) => <div key={group} className="mt-4"><h4 className="text-xs font-bold uppercase text-[#6B7280]">{group}</h4><div className="mt-2 flex flex-wrap gap-2">{(related[group] || []).map((item) => <button key={item.word} onClick={() => addFamilyWord(item)} title={item.translation} className="rounded-full border border-[#E5E7EB] px-3 py-2 text-sm">{item.word} · {item.translation} <Plus className="inline" size={13}/></button>)}</div></div>)}{error && <p role="alert" className="mt-3 text-sm text-rose-600">{error}</p>}</section>}
         {detailTab === "Examples" && <section className="mt-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4616,7 +4611,7 @@ function SentenceCard({ ctx, target, cloze, setCloze }) {
       <button onClick={() => setCloze(active ? null : ctx.sentence)} className="mt-3 block w-full text-left text-sm font-semibold leading-6">
         {active ? <>{boldWord(ctx.sentence, target, true)} <input value={answer} onChange={(e) => setAnswer(e.target.value)} onClick={(e) => e.stopPropagation()} className="ml-2 w-32 rounded-lg border border-[#E5E7EB] px-2 py-1" placeholder={target} /> {answer && <span className={correct ? "text-emerald-600" : "text-rose-600"}>{correct ? "Correct" : `Check: ${target}`}</span>}</> : boldWord(ctx.sentence, target)}
       </button>
-      <button onClick={() => setShow(!show)} className="mt-2 text-xs font-semibold text-[#176c5f]">{show ? "Hide translation" : "Reveal translation"}</button>
+      <button onClick={() => setShow(!show)} className="mt-2 text-xs font-semibold text-[#1a73e8]">{show ? "Hide translation" : "Reveal translation"}</button>
       {show && <p className="mt-2 text-sm text-[#6B7280]">{ctx.translation}</p>}
     </div>
   );
@@ -4771,7 +4766,7 @@ function SingleSentenceExplanation({ id, apiKey, explanations, setExplanations, 
     setMessage(`${entry.artikel ? `${entry.artikel} ` : ""}${entry.word} added to Words.`);
   };
 
-  return <div className="studio-sentence-detail fixed inset-0 z-[60] overflow-y-auto bg-[#F6F8F5] text-[#17151D]"><div className="mx-auto max-w-3xl px-4 pb-24 pt-5 sm:px-6">
+  return <div className="studio-sentence-detail fixed inset-0 z-[60] overflow-y-auto bg-[#f6f8fc] text-[#17151D]"><div className="mx-auto max-w-3xl px-4 pb-24 pt-5 sm:px-6">
     <div className="flex items-center gap-4"><button onClick={onClose} disabled={busy || busyContext !== null} className="rounded-xl border border-[#E5E7EB] bg-white p-2 disabled:opacity-50" aria-label="Back"><ChevronRight className="rotate-180" size={20} /></button><div><h2 className="text-2xl font-bold">Explain</h2><p className="text-sm text-[#6B7280]">Understand the German you just met.</p></div></div>
     {!analysis && <section className="mt-7 rounded-3xl border border-[#E5E7EB] bg-white p-5"><label className="text-xs font-semibold uppercase tracking-wide text-[#6B7280]">Your sentence<textarea value={original} onChange={(event) => setOriginal(event.target.value)} rows={3} className="mt-3 w-full rounded-xl border border-[#E5E7EB] bg-white p-3 text-base leading-7 text-[#111827] outline-none focus:ring-2 focus:ring-emerald-500" /></label><button disabled={busy} onClick={generate} className="mt-4 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white disabled:opacity-60">{busy ? "Lena is explaining…" : "Explain this sentence"}</button>{failure && <p role="alert" className="mt-3 text-sm text-amber-800">{failure}</p>}</section>}
     {analysis && <article className="mt-6 rounded-3xl border border-[#E5E7EB] bg-white p-5 shadow-sm sm:p-7">
@@ -4893,8 +4888,8 @@ function SentenceLab({ apiKey, vocabWords, setVocabWords }) {
           <div className="flex flex-wrap gap-2">
             {(analysis.tokens || []).map((token, i) => <button key={`${token.word}-${i}`} onClick={() => setActiveToken(token)} className={`rounded-full px-3 py-2 text-sm font-semibold ${inVault(token) ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-800"}`}>{token.word}</button>)}
           </div>
-          {activeToken && <div className="mt-4 rounded-2xl border border-[#E5E7EB] bg-[#F8F7F4] p-4 text-sm"><p className="font-bold">{activeToken.lemma} · {activeToken.translation}</p><p className="mt-1 text-[#6B7280]">{activeToken.artikel || "no artikel"} · {activeToken.wordType}</p><div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-950"><p className="font-bold text-amber-800">Memory cue</p><p className="mt-1">{activeToken.memoryTip || getMemoryTip(activeToken.lemma || activeToken.word, activeToken.translation, text)}</p></div><p className="mt-2">{activeToken.grammarNote}</p><button onClick={() => addToken(activeToken)} className={`${primaryButton} mt-3 py-2`}>Add to vault</button></div>}
-          <details className="mt-4"><summary className="cursor-pointer text-sm font-bold text-[#176c5f]">Full translation</summary><p className="mt-2 text-sm text-[#6B7280]">{analysis.fullTranslation}</p></details>
+          {activeToken && <div className="mt-4 rounded-2xl border border-[#E5E7EB] bg-[#f6f8fc] p-4 text-sm"><p className="font-bold">{activeToken.lemma} · {activeToken.translation}</p><p className="mt-1 text-[#6B7280]">{activeToken.artikel || "no artikel"} · {activeToken.wordType}</p><div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-950"><p className="font-bold text-amber-800">Memory cue</p><p className="mt-1">{activeToken.memoryTip || getMemoryTip(activeToken.lemma || activeToken.word, activeToken.translation, text)}</p></div><p className="mt-2">{activeToken.grammarNote}</p><button onClick={() => addToken(activeToken)} className={`${primaryButton} mt-3 py-2`}>Add to vault</button></div>}
+          <details className="mt-4"><summary className="cursor-pointer text-sm font-bold text-[#1a73e8]">Full translation</summary><p className="mt-2 text-sm text-[#6B7280]">{analysis.fullTranslation}</p></details>
           <div className="mt-4 grid gap-3 md:grid-cols-3">{(analysis.grammarHighlights || []).slice(0, 3).map((point, i) => <div key={i} className="rounded-xl bg-teal-50 p-3 text-sm font-semibold text-teal-900">{point}</div>)}</div>
         </div>
       )}
@@ -4919,12 +4914,12 @@ function Phrases({ vocabWords, setVocabWords }) {
     <div>
       <div className="relative mb-4">
         <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#9CA3AF]" />
-        <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search phrases..." className="w-full rounded-2xl border border-[#E5E7EB] bg-white py-3 pl-10 pr-4 text-sm outline-none focus:border-[#176c5f] focus:shadow-[0_0_0_3px_rgba(23,108,95,0.12)]" />
+        <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search phrases..." className="w-full rounded-2xl border border-[#E5E7EB] bg-white py-3 pl-10 pr-4 text-sm outline-none focus:border-[#1a73e8] focus:shadow-[0_0_0_3px_rgba(23,108,95,0.12)]" />
       </div>
       <div className="flex flex-wrap gap-2">
         {categories.map((cat) => (
           <button key={cat} onClick={() => setFilter(cat)} className={`relative rounded-full px-3 py-2 text-[13px] ${filter === cat ? "text-white" : "text-[#6B7280] hover:text-[#111827]"}`}>
-            {filter === cat && <motion.span layoutId="activeFilter" className="absolute inset-0 rounded-full bg-[#176c5f]" />}
+            {filter === cat && <motion.span layoutId="activeFilter" className="absolute inset-0 rounded-full bg-[#1a73e8]" />}
             <span className="relative">{cat}</span>
           </button>
         ))}
@@ -4935,11 +4930,11 @@ function Phrases({ vocabWords, setVocabWords }) {
           <MotionArticle layout initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.96 }} key={phrase.id} className={`${cardClass} p-5`}>
             <div className="flex items-start justify-between gap-2">
               <p className="text-lg font-semibold">{phrase.german}</p>
-              <button onClick={() => speak(phrase.german, 0.85)} className="rounded-lg p-1.5 text-[#176c5f] hover:bg-teal-50 flex-shrink-0" aria-label={`Hear ${phrase.german}`} title="Hear phrase"><Volume2 size={16} /></button>
+              <button onClick={() => speak(phrase.german, 0.85)} className="rounded-lg p-1.5 text-[#1a73e8] hover:bg-teal-50 flex-shrink-0" aria-label={`Hear ${phrase.german}`} title="Hear phrase"><Volume2 size={16} /></button>
             </div>
             <p className="mt-2 text-sm text-[#6B7280]">{phrase.english}</p>
             <p className="mt-4 text-sm italic text-[#374151]">{phrase.example}</p>
-            <span className="mt-4 inline-block rounded-full bg-[#F8F7F4] px-2 py-1 text-xs text-[#6B7280]">{phrase.category}</span>
+            <span className="mt-4 inline-block rounded-full bg-[#f6f8fc] px-2 py-1 text-xs text-[#6B7280]">{phrase.category}</span>
             {vocabWords.some((item) => vocabKey(item.word) === vocabKey(phrase.german)) ? (
               <span className="mt-4 block text-xs font-bold text-emerald-700">Saved in vocabulary vault</span>
             ) : (
@@ -4992,13 +4987,13 @@ function WritingPractice({ apiKey, thinkState, setThinkState, savedSentences, se
     <label className="block text-sm font-semibold">Situation<select value={selectedId} disabled={busy} onChange={(event) => { setSelectedId(event.target.value); setError(""); }} className="mt-2 min-h-11 w-full rounded-xl border border-[#E5E7EB] bg-white px-3">{WRITING_EXERCISES.map((item) => <option key={item.id} value={item.id}>{item.title} · {item.register}</option>)}</select></label>
     <div className="grid items-start gap-4 md:grid-cols-2">
       <section className={`${cardClass} p-5`}><p className="text-xs font-bold uppercase tracking-wide text-teal-700">{exercise.register === "formal" ? "Formal · Sie" : "Informal · du"}</p><h3 className="mt-2 text-lg font-semibold">{exercise.title}</h3><p className="mt-2 text-sm leading-6 text-[#4B5563]">{exercise.brief}</p><h4 className="mt-5 text-sm font-semibold">Points to cover</h4><ul className="mt-2 space-y-2">{exercise.points.map((point, index) => <li key={point}><label className="flex items-start gap-2 text-sm leading-5"><input type="checkbox" checked={Boolean(checked[index])} onChange={(event) => { const next = [...checked]; next[index] = event.target.checked; update({ checked: next }); }} className="mt-1" /><span>{point}</span></label></li>)}</ul><p className="mt-3 text-xs text-[#6B7280]">These are your own checks, not an automatic assessment.</p></section>
-      <section className={`${cardClass} p-5`}><h3 className="text-lg font-semibold">Useful patterns</h3><ul className="mt-3 space-y-3">{exercise.patterns.map((pattern) => { const kept = isWritingPatternKept(savedSentences, pattern); return <li key={pattern.german} className="rounded-xl bg-[#F8F7F4] p-3"><p className="text-sm font-semibold">{pattern.german}</p><p className="mt-1 text-xs text-[#6B7280]">{pattern.english}</p><button type="button" disabled={kept} aria-label={`${kept ? "Kept in toolbox" : "Keep for review"}: ${pattern.german}`} onClick={() => setSavedSentences((current) => keepWritingPattern(current, pattern, exercise, todayKey, `writing-${Date.now()}-${Math.random().toString(36).slice(2)}`))} className="mt-2 min-h-10 rounded-lg border border-teal-200 px-3 text-xs font-semibold text-teal-700 disabled:text-emerald-700">{kept ? "Kept in toolbox" : "Keep for review"}</button></li>; })}</ul></section>
+      <section className={`${cardClass} p-5`}><h3 className="text-lg font-semibold">Useful patterns</h3><ul className="mt-3 space-y-3">{exercise.patterns.map((pattern) => { const kept = isWritingPatternKept(savedSentences, pattern); return <li key={pattern.german} className="rounded-xl bg-[#f6f8fc] p-3"><p className="text-sm font-semibold">{pattern.german}</p><p className="mt-1 text-xs text-[#6B7280]">{pattern.english}</p><button type="button" disabled={kept} aria-label={`${kept ? "Kept in toolbox" : "Keep for review"}: ${pattern.german}`} onClick={() => setSavedSentences((current) => keepWritingPattern(current, pattern, exercise, todayKey, `writing-${Date.now()}-${Math.random().toString(36).slice(2)}`))} className="mt-2 min-h-10 rounded-lg border border-teal-200 px-3 text-xs font-semibold text-teal-700 disabled:text-emerald-700">{kept ? "Kept in toolbox" : "Keep for review"}</button></li>; })}</ul></section>
     </div>
-    <details className={`${cardClass} p-5`}><summary className="cursor-pointer text-lg font-semibold">Writing toolbox · {toolbox.length}</summary><p className="mt-2 text-sm text-[#6B7280]">Lines you keep appear here and in sentence review. Their level is unknown unless already recorded.</p>{toolbox.length ? <ul className="mt-3 space-y-3">{toolbox.map((item) => <li key={item.id} className="rounded-xl bg-[#F8F7F4] p-3"><p className="text-sm font-semibold">{item.german}</p><p className="mt-1 text-xs text-[#6B7280]">{item.translation}</p></li>)}</ul> : <p className="mt-3 text-sm text-[#6B7280]">Keep a useful line to build your toolbox.</p>}<button type="button" onClick={() => onNavigate("Review")} className={`${secondaryButton} mt-4`}>Go to review</button></details>
+    <details className={`${cardClass} p-5`}><summary className="cursor-pointer text-lg font-semibold">Writing toolbox · {toolbox.length}</summary><p className="mt-2 text-sm text-[#6B7280]">Lines you keep appear here and in sentence review. Their level is unknown unless already recorded.</p>{toolbox.length ? <ul className="mt-3 space-y-3">{toolbox.map((item) => <li key={item.id} className="rounded-xl bg-[#f6f8fc] p-3"><p className="text-sm font-semibold">{item.german}</p><p className="mt-1 text-xs text-[#6B7280]">{item.translation}</p></li>)}</ul> : <p className="mt-3 text-sm text-[#6B7280]">Keep a useful line to build your toolbox.</p>}<button type="button" onClick={() => onNavigate("Review")} className={`${secondaryButton} mt-4`}>Go to review</button></details>
     <details className={`${cardClass} p-5`}><summary className="cursor-pointer text-lg font-semibold">Practice the patterns</summary><p className="mt-2 text-sm text-[#6B7280]">Choose the English meaning for each German sentence. You can retry and your choices are saved for this situation.</p><div className="mt-4 space-y-5">{questions.map((question, index) => <fieldset key={question.german} className="rounded-xl border border-[#E5E7EB] p-4"><legend className="px-1 text-sm font-semibold">{index + 1}. {question.german}</legend><div className="space-y-2">{question.options.map((option) => <label key={option} className="flex min-h-10 items-start gap-2 text-sm leading-5"><input type="radio" name={`pattern-${exercise.id}-${index}`} value={option} checked={quizAnswers[index] === option} onChange={() => { const next = [...quizAnswers]; next[index] = option; update({ quizAnswers: next }); }} className="mt-1" /><span>{option}</span></label>)}</div>{quizAnswers[index] && <p role="status" className={`mt-2 text-sm font-semibold ${quizAnswers[index] === question.answer ? "text-emerald-700" : "text-amber-800"}`}>{quizAnswers[index] === question.answer ? "Correct." : "Try again. Compare the sentence with the useful patterns above."}</p>}</fieldset>)}</div><button type="button" onClick={() => update({ quizAnswers: [] })} disabled={!quizAnswers.some(Boolean)} className={`${secondaryButton} mt-4`}>Reset pattern practice</button></details>
     <details className={`${cardClass} p-5`}><summary className="cursor-pointer text-lg font-semibold">Choose a line for your email</summary><p className="mt-2 text-sm text-[#6B7280]">Choose the German sentence that achieves each goal. Your choices are saved for this situation.</p><div className="mt-4 space-y-5">{purposeQuestions.map((question, index) => <fieldset key={question.purpose} className="rounded-xl border border-[#E5E7EB] p-4"><legend className="px-1 text-sm font-semibold">{index + 1}. {question.purpose}</legend><div className="space-y-2">{question.options.map((option) => <label key={option} className="flex min-h-10 items-start gap-2 text-sm leading-5"><input type="radio" name={`purpose-${exercise.id}-${index}`} value={option} checked={purposeAnswers[index] === option} onChange={() => { const next = [...purposeAnswers]; next[index] = option; update({ purposeAnswers: next }); }} className="mt-1" /><span>{option}</span></label>)}</div>{purposeAnswers[index] && <p role="status" className={`mt-2 text-sm font-semibold ${purposeAnswers[index] === question.answer ? "text-emerald-700" : "text-amber-800"}`}>{purposeAnswers[index] === question.answer ? "Correct." : "Try again. Compare the useful patterns above."}</p>}</fieldset>)}</div><button type="button" onClick={() => update({ purposeAnswers: [] })} disabled={!purposeAnswers.some(Boolean)} className={`${secondaryButton} mt-4`}>Reset line practice</button></details>
     <section className={`${cardClass} p-5`}><label className="block text-sm font-semibold" htmlFor="writing-draft">Your email</label><textarea id="writing-draft" value={text} disabled={busy} maxLength={4000} onChange={(event) => update({ text: event.target.value })} rows={9} placeholder="Schreiben Sie hier …" className="mt-2 flex min-h-44 w-full rounded-xl border border-[#D1D5DB] bg-white px-3 py-2 text-sm shadow-sm transition-shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 disabled:opacity-60" /><p className="mt-2 text-xs text-[#6B7280]">Draft saved in your learning data · {text.length}/4000 characters</p><button type="button" disabled={busy || !text.trim()} onClick={askFeedback} className={`${primaryButton} mt-4`}>{busy ? "Getting feedback…" : "Get AI feedback"}</button>{error && <p role="alert" className="mt-3 text-sm text-amber-800">{error}</p>}
-      {feedback && <div className="mt-5 space-y-4 rounded-xl bg-[#F8F7F4] p-4"><p className="text-xs text-[#6B7280]">AI feedback can make mistakes. Check the suggestions before using them.</p><div><h4 className="font-semibold">Suggested correction</h4><p className="mt-2 whitespace-pre-wrap text-sm leading-6">{feedback.corrected}</p></div><div><h4 className="font-semibold">Changes</h4><ul className="mt-2 list-disc space-y-1 pl-5 text-sm">{feedback.changes.map((item, index) => <li key={index}>{item}</li>)}</ul></div><div><h4 className="font-semibold">Task points</h4><ul className="mt-2 list-disc space-y-1 pl-5 text-sm">{feedback.coverage.map((item, index) => <li key={index}>{item}</li>)}</ul></div></div>}
+      {feedback && <div className="mt-5 space-y-4 rounded-xl bg-[#f6f8fc] p-4"><p className="text-xs text-[#6B7280]">AI feedback can make mistakes. Check the suggestions before using them.</p><div><h4 className="font-semibold">Suggested correction</h4><p className="mt-2 whitespace-pre-wrap text-sm leading-6">{feedback.corrected}</p></div><div><h4 className="font-semibold">Changes</h4><ul className="mt-2 list-disc space-y-1 pl-5 text-sm">{feedback.changes.map((item, index) => <li key={index}>{item}</li>)}</ul></div><div><h4 className="font-semibold">Task points</h4><ul className="mt-2 list-disc space-y-1 pl-5 text-sm">{feedback.coverage.map((item, index) => <li key={index}>{item}</li>)}</ul></div></div>}
     </section>
   </div>;
 }
@@ -5055,7 +5050,7 @@ function Think({ apiKey, thinkState, setThinkState }) {
   return (
     <div className="space-y-7">
       <motion.section initial={{ rotateX: -12, opacity: 0 }} animate={{ rotateX: 0, opacity: 1 }} transition={{ type: "spring", stiffness: 160, damping: 18 }} className={`${cardClass} p-5`}>
-        <p className="text-xs font-semibold uppercase text-[#176c5f]">Daily thought prompt</p>
+        <p className="text-xs font-semibold uppercase text-[#1a73e8]">Daily thought prompt</p>
         <h2 className="mt-2 text-2xl font-semibold">{thoughtPrompts[dayIndex % thoughtPrompts.length]}</h2>
       </motion.section>
       <section>
@@ -5077,13 +5072,13 @@ function Think({ apiKey, thinkState, setThinkState }) {
       <section className={`${cardClass} p-5`}>
         <h3 className="text-lg font-semibold">Situation simulator</h3>
         <p className="mt-2 text-sm text-[#6B7280]">{situation.situation}</p>
-        <textarea value={thought} onChange={(e) => setThought(e.target.value)} className="mt-3 min-h-24 w-full rounded-2xl border border-[#E5E7EB] p-3 text-sm outline-none focus:shadow-[0_0_0_3px_rgba(23,108,95,0.15)]" placeholder="Schreib deine Gedanken auf Deutsch..." />
+        <textarea value={thought} onChange={(e) => setThought(e.target.value)} className="mt-3 min-h-24 w-full rounded-2xl border border-[#E5E7EB] p-3 text-sm outline-none focus:shadow-[0_0_0_3px_rgba(26,115,232,0.18)]" placeholder="Schreib deine Gedanken auf Deutsch..." />
         <MotionButton animate={submitted ? {} : { scale: [1, 1.02, 1] }} transition={{ repeat: Infinity, duration: 1.6 }} whileTap={{ scale: 0.97 }} onClick={submitThought} disabled={thinkLoading} className={`${primaryButton} mt-3`}>
           {thinkLoading ? <SkeletonText label="Checking..." /> : "Submit"}
         </MotionButton>
         {thinkError && <p className="mt-3 text-sm text-[#F43F5E]">{thinkError}</p>}
         {submitted && thinkFeedback && (
-          <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="mt-4 whitespace-pre-line rounded-2xl bg-[#F8F7F4] p-4 text-sm">
+          <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="mt-4 whitespace-pre-line rounded-2xl bg-[#f6f8fc] p-4 text-sm">
             <strong>Feedback:</strong>
             <p className="mt-1">{thinkFeedback}</p>
           </motion.div>
@@ -5091,7 +5086,7 @@ function Think({ apiKey, thinkState, setThinkState }) {
       </section>
       <section className={`${cardClass} p-5`}>
         <h3 className="text-lg font-semibold">Mini phrase builder</h3>
-        <div className="mt-3 min-h-14 rounded-2xl border border-dashed border-[#E5E7EB] bg-[#F8F7F4] p-3 text-sm">{sentence || "Tap or drag words to build the sentence"}</div>
+        <div className="mt-3 min-h-14 rounded-2xl border border-dashed border-[#E5E7EB] bg-[#f6f8fc] p-3 text-sm">{sentence || "Tap or drag words to build the sentence"}</div>
         <div className="mt-3 flex flex-wrap gap-2">
           {tiles.map((tile, i) => (
             <DraggableTile key={`${tile}-${i}`} tile={tile} onPick={() => { setChosen([...chosen, tile]); setTiles(tiles.filter((_, index) => index !== i)); }} />
@@ -5109,7 +5104,7 @@ function Think({ apiKey, thinkState, setThinkState }) {
 function DraggableTile({ tile, onPick }) {
   const controls = useDragControls();
   return (
-    <motion.button drag dragControls={controls} dragSnapToOrigin whileDrag={{ scale: 1.08, zIndex: 10 }} whileHover={{ scale: 1.04 }} whileTap={{ scale: 0.96 }} onClick={onPick} className="rounded-xl bg-white px-3 py-2 text-sm shadow-sm ring-1 ring-[#E5E7EB] hover:bg-[#F8F7F4]">
+    <motion.button drag dragControls={controls} dragSnapToOrigin whileDrag={{ scale: 1.08, zIndex: 10 }} whileHover={{ scale: 1.04 }} whileTap={{ scale: 0.96 }} onClick={onPick} className="rounded-xl bg-white px-3 py-2 text-sm shadow-sm ring-1 ring-[#E5E7EB] hover:bg-[#f6f8fc]">
       {tile}
     </motion.button>
   );
@@ -5201,12 +5196,14 @@ function Stories({ apiKey, grammarProgress, vocabWords, setVocabWords, storyProg
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState("");
   const requestEpoch = useRef(0);
+  const [drawing, setDrawing] = useState(false);
+  const [pictureError, setPictureError] = useState("");
   useEffect(() => () => { requestEpoch.current += 1; translationEpoch.current += 1; }, []);
   const activeStory = stories.find((story) => story.id === activeId) || stories[0];
   const savedStoryWord = tooltip && vocabWords.find((item) => vocabKey(item.word) === vocabKey(tooltip.lemma || tooltip.word));
   const parsedCorrection = correctionText ? splitLena(`Danke.\n${correctionText}`).corrections : [];
   const status = storyProgress[activeStory.id] || "unread";
-  const selectedWords = selectStoryWords(vocabWords, wordMode, selectedIds, storyLevel);
+  const selectedWords = wordMode === "recent" ? pickStoryWords(vocabWords, todayKey) : selectStoryWords(vocabWords, wordMode, selectedIds, storyLevel);
   const visibleWords = filterStoryWords(vocabWords, wordFilter, storyLevel, wordSearch);
 
   useEffect(() => {
@@ -5238,10 +5235,16 @@ function Stories({ apiKey, grammarProgress, vocabWords, setVocabWords, storyProg
       generation: { level: storyLevel, wordMode, selectedIds },
       byStory: {
         ...(current.byStory || {}),
-        [activeId]: { answers, continuation, correctionText },
+        [activeId]: { ...(current.byStory?.[activeId] || {}), answers, continuation, correctionText },
       },
     }));
   }, [activeId, answers, continuation, correctionText, storyLevel, wordMode, selectedIds]);
+
+  useEffect(() => {
+    if (!storySession.generation?.autoGenerate) return;
+    setStorySession((current) => ({ ...current, generation: { ...(current.generation || {}), autoGenerate: false } }));
+    void generateStory();
+  }, []);
 
   const generateStory = async () => {
     if (loadingStory || checking) return;
@@ -5303,7 +5306,7 @@ function Stories({ apiKey, grammarProgress, vocabWords, setVocabWords, storyProg
         answers,
         continuation,
         correctionText: text,
-        byStory: { ...(current.byStory || {}), [activeId]: { answers, continuation, correctionText: text } },
+        byStory: { ...(current.byStory || {}), [activeId]: { ...(current.byStory?.[activeId] || {}), answers, continuation, correctionText: text } },
       }));
     } catch (cause) {
       if (epoch === requestEpoch.current) setError(cause.message || "Could not correct your continuation. Please try again.");
@@ -5321,9 +5324,20 @@ function Stories({ apiKey, grammarProgress, vocabWords, setVocabWords, storyProg
       answers: next,
       continuation,
       correctionText,
-      byStory: { ...(current.byStory || {}), [activeId]: { answers: next, continuation, correctionText } },
+      byStory: { ...(current.byStory || {}), [activeId]: { ...(current.byStory?.[activeId] || {}), answers: next, continuation, correctionText } },
     }));
     if (activeStory.questions.every((question, questionIndex) => next[questionIndex] === question.answer)) setStatus("completed");
+  };
+
+  const drawPicture = async () => {
+    if (drawing) return;
+    const storyId = activeStory.id;
+    setDrawing(true); setPictureError("");
+    try {
+      const image = await generateStoryImage(apiKey, activeStory);
+      setStories((current) => trimStoryImages(current.map((story) => story.id === storyId ? { ...story, image } : story)));
+    } catch (failure) { setPictureError(failure.message || "Could not draw a picture."); }
+    finally { setDrawing(false); }
   };
 
   const loadTranslation = async () => {
@@ -5380,7 +5394,7 @@ function Stories({ apiKey, grammarProgress, vocabWords, setVocabWords, storyProg
   return (
     <div className="studio-stories-page grid gap-6 lg:grid-cols-[280px_1fr]">
       <aside className="space-y-3">
-        <section className={`${cardClass} p-4`}><h2 className="text-base font-semibold">Create a story</h2><label className="mt-3 block text-sm font-semibold">Story level<select value={storyLevel} disabled={loadingStory || checking} onChange={(event) => setStoryLevel(event.target.value)} className="mt-2 min-h-11 w-full rounded-xl border border-[#E5E7EB] bg-white px-3">{STORY_LEVELS.map((level) => <option key={level} value={level}>{level}</option>)}</select></label><fieldset className="mt-4 space-y-2"><legend className="text-sm font-semibold">Words to include</legend><label className="flex min-h-10 items-center gap-2 text-sm"><input type="radio" name="story-words" checked={wordMode === "recent"} disabled={loadingStory || checking} onChange={() => setWordMode("recent")} /> Three recent words plus up to two older ones at or below this level</label><label className="flex min-h-10 items-center gap-2 text-sm"><input type="radio" name="story-words" checked={wordMode === "manual"} disabled={loadingStory || checking} onChange={() => setWordMode("manual")} /> Choose words</label></fieldset>{wordMode === "manual" && <div className="mt-2"><label className="block text-sm">Search saved words<input value={wordSearch} onChange={(event) => setWordSearch(event.target.value)} disabled={loadingStory || checking} className="mt-1 min-h-11 w-full rounded-xl border border-[#E5E7EB] px-3" /></label><label className="mt-3 block text-sm">Show words<select value={wordFilter} onChange={(event) => setWordFilter(event.target.value)} disabled={loadingStory || checking} className="mt-1 min-h-11 w-full rounded-xl border border-[#E5E7EB] bg-white px-3"><option value="recent">Recent</option><option value="level">Up to {storyLevel}</option><option value="learning">Still learning</option><option value="all">All words</option></select></label><p className="mt-2 text-xs text-[#6B7280]">{selectedWords.length} selected · choose at least 3. Unknown levels are excluded from the level filter.</p><div className="mt-2 max-h-56 space-y-1 overflow-y-auto">{visibleWords.map((word) => <label key={word.id} className="flex min-h-10 items-center gap-2 text-sm"><input type="checkbox" checked={selectedIds.includes(word.id)} disabled={loadingStory || checking} onChange={(event) => { const checked = event.target.checked; setSelectedIds((current) => checked ? [...current, word.id] : current.filter((id) => id !== word.id)); }} /><span>{word.artikel ? `${word.artikel} ` : ""}{word.word} <span className="text-xs text-[#6B7280]">· {reviewLevelOf(word)}</span></span></label>)}{!visibleWords.length && <p className="text-sm text-[#6B7280]">No matching saved words.</p>}</div></div>}<p className="mt-3 text-xs leading-5 text-[#6B7280]">The chosen level and words are sent to your configured AI provider when you generate. Results may not match the level exactly.</p></section>
+        <section className={`${cardClass} p-4`}><h2 className="text-base font-semibold">Create a story</h2><label className="mt-3 block text-sm font-semibold">Story level<select value={storyLevel} disabled={loadingStory || checking} onChange={(event) => setStoryLevel(event.target.value)} className="mt-2 min-h-11 w-full rounded-xl border border-[#E5E7EB] bg-white px-3">{STORY_LEVELS.map((level) => <option key={level} value={level}>{level}</option>)}</select></label><fieldset className="mt-4 space-y-2"><legend className="text-sm font-semibold">Words to include</legend><label className="flex min-h-10 items-center gap-2 text-sm"><input type="radio" name="story-words" checked={wordMode === "recent"} disabled={loadingStory || checking} onChange={() => setWordMode("recent")} /> Words that need you now (fading + new)</label><label className="flex min-h-10 items-center gap-2 text-sm"><input type="radio" name="story-words" checked={wordMode === "manual"} disabled={loadingStory || checking} onChange={() => setWordMode("manual")} /> Choose words</label></fieldset>{wordMode === "manual" && <div className="mt-2"><label className="block text-sm">Search saved words<input value={wordSearch} onChange={(event) => setWordSearch(event.target.value)} disabled={loadingStory || checking} className="mt-1 min-h-11 w-full rounded-xl border border-[#E5E7EB] px-3" /></label><label className="mt-3 block text-sm">Show words<select value={wordFilter} onChange={(event) => setWordFilter(event.target.value)} disabled={loadingStory || checking} className="mt-1 min-h-11 w-full rounded-xl border border-[#E5E7EB] bg-white px-3"><option value="recent">Recent</option><option value="level">Up to {storyLevel}</option><option value="learning">Still learning</option><option value="all">All words</option></select></label><p className="mt-2 text-xs text-[#6B7280]">{selectedWords.length} selected · choose at least 3. Unknown levels are excluded from the level filter.</p><div className="mt-2 max-h-56 space-y-1 overflow-y-auto">{visibleWords.map((word) => <label key={word.id} className="flex min-h-10 items-center gap-2 text-sm"><input type="checkbox" checked={selectedIds.includes(word.id)} disabled={loadingStory || checking} onChange={(event) => { const checked = event.target.checked; setSelectedIds((current) => checked ? [...current, word.id] : current.filter((id) => id !== word.id)); }} /><span>{word.artikel ? `${word.artikel} ` : ""}{word.word} <span className="text-xs text-[#6B7280]">· {reviewLevelOf(word)}</span></span></label>)}{!visibleWords.length && <p className="text-sm text-[#6B7280]">No matching saved words.</p>}</div></div>}<p className="mt-3 text-xs leading-5 text-[#6B7280]">The chosen level and words are sent to your configured AI provider when you generate. Results may not match the level exactly.</p></section>
         <MotionButton whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }} onClick={generateStory} disabled={loadingStory || checking} className={`${primaryButton} w-full`}>
           {loadingStory ? <SkeletonText label="Generating..." /> : "Generate new story"}
         </MotionButton>
@@ -5388,8 +5402,8 @@ function Stories({ apiKey, grammarProgress, vocabWords, setVocabWords, storyProg
           const storyStatus = storyProgress[story.id] || "unread";
           const pct = storyStatus === "mastered" ? 100 : storyStatus === "completed" ? 70 : storyStatus === "read" ? 35 : 8;
           return (
-            <button key={story.id} disabled={loadingStory || checking} onClick={() => { setActiveId(story.id); setStoryStatus(story.id, storyStatus === "unread" ? "read" : storyStatus); setAnswers(storySession.byStory?.[story.id]?.answers || {}); setContinuation(storySession.byStory?.[story.id]?.continuation || ""); setCorrectionText(storySession.byStory?.[story.id]?.correctionText || ""); }} className={`${cardClass} w-full p-4 text-left transition hover:-translate-y-0.5 ${activeId === story.id ? "ring-2 ring-[#176c5f]" : ""}`}>
-              <p className="text-xs font-semibold text-[#176c5f]">{story.category}</p>
+            <button key={story.id} disabled={loadingStory || checking} onClick={() => { setActiveId(story.id); setStoryStatus(story.id, storyStatus === "unread" ? "read" : storyStatus); setAnswers(storySession.byStory?.[story.id]?.answers || {}); setContinuation(storySession.byStory?.[story.id]?.continuation || ""); setCorrectionText(storySession.byStory?.[story.id]?.correctionText || ""); }} className={`${cardClass} w-full p-4 text-left transition hover:-translate-y-0.5 ${activeId === story.id ? "ring-2 ring-[#1a73e8]" : ""}`}>
+              <p className="text-xs font-semibold text-[#1a73e8]">{story.category}</p>
               <p className="mt-1 font-semibold">{story.title}</p>
               <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-[#F3F4F6]"><div className="h-full bg-[#10B981]" style={{ width: `${pct}%` }} /></div>
               <p className="mt-2 text-xs capitalize text-[#6B7280]">{storyStatus}</p>
@@ -5400,35 +5414,54 @@ function Stories({ apiKey, grammarProgress, vocabWords, setVocabWords, storyProg
       <section className="space-y-5">
         {error && <div className="rounded-xl bg-red-50 p-3 text-sm text-[#F43F5E]">{error}</div>}
         <div className={`${cardClass} overflow-hidden`}>
-          <div className={`h-36 bg-gradient-to-br ${activeStory.cover || "from-teal-100 to-emerald-100"} relative`}>
-            <div className="absolute left-8 top-8 h-16 w-16 rounded-2xl bg-white/70 shadow-sm" />
-            <div className="absolute bottom-6 right-10 h-20 w-28 rounded-t-full bg-white/60" />
-          </div>
+          {activeStory.image
+            ? <img src={activeStory.image} alt={`Illustration for ${activeStory.title}`} className="block aspect-[16/9] w-full object-cover" />
+            : <div className="relative h-36" style={{ background: "linear-gradient(135deg, #fdd8ea, #d3e3fd 55%, #feefc3)" }}>
+              <div className="absolute left-8 top-8 h-16 w-16 rounded-2xl bg-white/70 shadow-sm" />
+              <div className="absolute bottom-6 right-10 h-20 w-28 rounded-t-full bg-white/60" />
+              {apiKey && !["offline-mode", "platform-mode"].includes(apiKey) && <button type="button" disabled={drawing} onClick={drawPicture} className="dm-btn dm-btn-tonal absolute bottom-4 left-4">{drawing ? "Drawing…" : "🎨 Draw a picture"}</button>}
+            </div>}
+          {pictureError && <p role="status" className="px-6 pt-3 text-sm text-rose-700">{pictureError}</p>}
           <div className="p-6">
-            <p className="text-xs font-semibold uppercase text-[#176c5f]">{activeStory.category}</p>
+            <p className="text-xs font-semibold uppercase text-[#1a73e8]">{activeStory.category}</p>
             <h2 className="mt-1 text-2xl font-semibold">{activeStory.title}</h2>
             <p className="mt-5 text-sm leading-7 text-[#374151]">
               {renderStoryText(activeStory, setTooltip)}
             </p>
             <StoryAudio key={activeStory.id} text={activeStory.text} />
             <div className="mt-4">
-              <button type="button" onClick={showTranslation ? () => setShowTranslation(false) : loadTranslation} disabled={translationLoading} aria-expanded={showTranslation} className="min-h-10 rounded-lg border border-[#D6E8E6] px-3 text-sm font-semibold text-[#176c5f] disabled:opacity-60">
+              <button type="button" onClick={showTranslation ? () => setShowTranslation(false) : loadTranslation} disabled={translationLoading} aria-expanded={showTranslation} className="min-h-10 rounded-lg border border-[#d3e3fd] px-3 text-sm font-semibold text-[#1a73e8] disabled:opacity-60">
                 {translationLoading ? "Translating…" : showTranslation ? "Hide English translation" : "Show English translation"}
               </button>
               {translationError && <p role="status" className="mt-2 text-sm text-rose-700">{translationError}</p>}
-              {showTranslation && activeStory.translation && <p className="mt-3 rounded-xl bg-[#F8F7F4] p-4 text-sm leading-7 text-[#4B5563]">{activeStory.translation}</p>}
+              {showTranslation && activeStory.translation && <p className="mt-3 rounded-xl bg-[#f6f8fc] p-4 text-sm leading-7 text-[#4B5563]">{activeStory.translation}</p>}
               {!activeStory.translation && <p className="mt-2 text-xs text-[#6B7280]">An AI request sends this story to your configured provider only when you ask for its translation.</p>}
             </div>
             {tooltip && (
-              <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="mt-4 inline-block rounded-2xl border border-[#E5E7EB] bg-[#F8F7F4] p-4 text-sm shadow-sm">
+              <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="mt-4 inline-block rounded-2xl border border-[#E5E7EB] bg-[#f6f8fc] p-4 text-sm shadow-sm">
                 <p className="font-semibold">{tooltip.lemma || tooltip.word}{tooltip.surface && tooltip.surface !== (tooltip.lemma || tooltip.word) ? <span className="ml-2 text-xs font-normal text-[#747680]">in text: {tooltip.surface}</span> : null}</p>
                 <p className="text-[#6B7280]">{tooltip.meaning || tooltip.translation}</p>
                 <p className="mt-1 text-xs text-[#747680]">{tooltip.cefrLevel || tooltip.level || (tooltip.tags || []).find((tag) => /^(A[12]|B[12]|C[12])$/.test(tag)) || "Level unknown"}</p>
-                <button onClick={() => addStoryWord(tooltip)} disabled={Boolean(savedStoryWord || tooltip.alreadySaved)} className="mt-2 min-h-10 rounded-lg bg-[#176c5f] px-3 text-xs font-semibold text-white disabled:bg-[#E8F3ED] disabled:text-[#286447]">{savedStoryWord || tooltip.alreadySaved ? "Already saved" : "Add to Words"}</button>
+                <button onClick={() => addStoryWord(tooltip)} disabled={Boolean(savedStoryWord || tooltip.alreadySaved)} className="mt-2 min-h-10 rounded-lg bg-[#1a73e8] px-3 text-xs font-semibold text-white disabled:bg-[#E8F3ED] disabled:text-[#286447]">{savedStoryWord || tooltip.alreadySaved ? "Already saved" : "Add to Words"}</button>
               </motion.div>
             )}
           </div>
         </div>
+        <StoryRound
+          key={activeStory.id}
+          story={activeStory}
+          vocabWords={vocabWords}
+          ai={apiKey && apiKey !== "offline-mode" ? (messages) => callOpenAI(apiKey, messages) : null}
+          done={Boolean(storySession.byStory?.[activeStory.id]?.roundDone)}
+          onFinish={({ meetings, sentence }) => {
+            const targets = storyTargets(activeStory, vocabWords).map((word) => ({ key: memoryKey(word.word), kind: "story" }));
+            setVocabWords((current) => applyMeetings(current, [...targets, ...meetings], todayKey).map((word) => sentence && memoryKey(word.word) === sentence.key
+              ? { ...word, mySentences: [{ text: sentence.text, corrected: sentence.corrected || sentence.text, correct: sentence.correct ?? null, why: sentence.why || "", at: todayKey }, ...(word.mySentences || [])].slice(0, 20) }
+              : word));
+            setStorySession((current) => ({ ...current, byStory: { ...(current.byStory || {}), [activeStory.id]: { ...(current.byStory?.[activeStory.id] || {}), roundDone: todayKey } } }));
+            setStatus("completed");
+          }}
+        />
         <div className={`${cardClass} p-6`}>
           <h3 className="text-lg font-semibold">Comprehension</h3>
           <div className="mt-4 space-y-4">
@@ -5454,7 +5487,7 @@ function Stories({ apiKey, grammarProgress, vocabWords, setVocabWords, storyProg
         <div className={`${cardClass} p-6`}>
           <h3 className="text-lg font-semibold">Wie geht es weiter?</h3>
           <p className="mt-2 text-sm text-[#6B7280]">{activeStory.nextPrompt}</p>
-          <textarea value={continuation} onChange={(e) => { setContinuation(e.target.value); setCorrectionText(""); }} disabled={checking} className="mt-4 min-h-28 w-full rounded-2xl border border-[#E5E7EB] p-3 text-sm outline-none focus:shadow-[0_0_0_3px_rgba(23,108,95,0.15)]" placeholder="Schreibe 3-5 Sätze auf Deutsch..." />
+          <textarea value={continuation} onChange={(e) => { setContinuation(e.target.value); setCorrectionText(""); }} disabled={checking} className="mt-4 min-h-28 w-full rounded-2xl border border-[#E5E7EB] p-3 text-sm outline-none focus:shadow-[0_0_0_3px_rgba(26,115,232,0.18)]" placeholder="Schreibe 3-5 Sätze auf Deutsch..." />
           <MotionButton whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }} onClick={checkContinuation} disabled={checking} className={`${primaryButton} mt-3`}>
             {checking ? <SkeletonText label="Checking..." /> : "Correct my continuation"}
           </MotionButton>
@@ -5485,7 +5518,7 @@ function renderStoryText(story, setTooltip) {
       const regex = new RegExp(`(${escaped.join("|")})`, "giu");
       return part.split(regex).map((piece, index) => (
         surfaces.some((surface) => piece.toLowerCase() === surface.toLowerCase())
-          ? <button key={`${entry.word}-${index}-${piece}`} onClick={() => setTooltip({ ...entry, lemma: entry.lemma || entry.word, surface: piece })} className="rounded bg-[#176c5f]/10 px-1 font-semibold text-[#176c5f]">{piece}</button>
+          ? <button key={`${entry.word}-${index}-${piece}`} onClick={() => setTooltip({ ...entry, lemma: entry.lemma || entry.word, surface: piece })} className="rounded bg-[#1a73e8]/10 px-1 font-semibold text-[#1a73e8]">{piece}</button>
           : piece
       ));
     });

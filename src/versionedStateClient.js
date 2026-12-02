@@ -4,7 +4,7 @@ const STATE_KEYS = new Set([
   "chat-history", "practice-messages", "practice-scenario", "practice-draft", "saved-sentences",
   "sentence-explanations", "kept-examples", "grammar-lessons", "grammar-session", "daily-timers",
   "think-state", "stories-list", "story-session", "mission-progress", "danger-list", "freq-known",
-  "freq-review-progress", "vocab-review-preferences",
+  "freq-review-progress", "vocab-review-preferences", "mistake-grammar",
 ]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const validRevision = (value) => Number.isSafeInteger(value) && value >= 0;

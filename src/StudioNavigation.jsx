@@ -1,32 +1,36 @@
-import React, { useState } from "react";
-import { BookOpen, BookMarked, ClipboardCheck, Home, Menu, MessageCircle, Settings, X } from "lucide-react";
+import React from "react";
+import { BookMarked, BookOpen, Home, Settings, Sparkles } from "lucide-react";
 
-// Adapted from 21st.dev's Aceternity Sidebar for this app's tab navigation.
-const groups = [
-  { title: "Your learning", items: [
-    ["Home", "Today", Home], ["Words", "Words", BookMarked], ["Grammar", "Grammar", BookOpen], ["Practice", "Talk", MessageCircle],
-  ] },
-  { title: "Daily practice", items: [["Review", "Review", ClipboardCheck], ["Learn", "Learning library", BookOpen]] },
-  { title: "Explore", items: [
-    ["Mission", "B1 learning plan"], ["GrammarGaps", "Grammar gaps"], ["Articles", "Article practice"], ["Lessons", "Grammar lessons"], ["Stories", "Stories"], ["VocabTop1000", "Top 1000"], ["Adventure", "Adventure"],
-  ] },
-  { title: "More practice", items: [["Chat", "Classic chat"], ["Writing", "Writing"], ["Phrases", "Sentence Lab"], ["Think", "Think in German"]] },
-  { title: "Your account", items: [["Dashboard", "Progress & settings", Settings]] },
+// Four places only. Settings sits behind the gear.
+export const MAIN_TABS = [
+  { key: "Home", label: "Heute", hint: "Today", icon: Home, tone: "blue" },
+  { key: "Words", label: "Wörter", hint: "Words", icon: BookMarked, tone: "green" },
+  { key: "Stories", label: "Geschichten", hint: "Stories", icon: Sparkles, tone: "pink" },
+  { key: "Grammar", label: "Grammatik", hint: "Grammar", icon: BookOpen, tone: "amber" },
 ];
 
-function NavigationLinks({ activeTab, onNavigate }) {
-  return <nav aria-label="Learning navigation" className="studio-nav-groups">{groups.map(group => <div key={group.title} className="studio-nav-group">
-    <p className="studio-nav-label">{group.title}</p>
-    {group.items.map(([key, label, Icon = BookOpen]) => <button type="button" key={key} onClick={() => onNavigate(key)} aria-current={activeTab === key || (key === "Words" && activeTab === "Vocab") ? "page" : undefined} className="studio-nav-link"><Icon size={17} aria-hidden="true" /><span>{label}</span></button>)}
-  </div>)}</nav>;
-}
+const GRAMMAR_PAGES = new Set(["Grammar", "GrammarTopic", "GrammarGaps", "Articles", "Lessons", "Writing"]);
+const WORD_PAGES = new Set(["Words", "Vocab", "VocabTop1000"]);
+export const isActiveTab = (key, activeTab) => key === activeTab || (key === "Words" && WORD_PAGES.has(activeTab)) || (key === "Grammar" && GRAMMAR_PAGES.has(activeTab));
 
 export default function StudioNavigation({ activeTab, onNavigate, onSignOut }) {
-  const [open, setOpen] = useState(false);
-  const navigate = (tab) => { onNavigate(tab); setOpen(false); };
   return <>
-    <aside className="studio-sidebar"><button type="button" className="studio-brand" onClick={() => navigate("Home")}><span className="studio-brand-mark">D<span>.</span></span><span><strong>Deutsch Meister</strong><small>YOUR LEARNING STUDIO</small></span></button><NavigationLinks activeTab={activeTab} onNavigate={navigate}/><div className="studio-sidebar-footer">{onSignOut && <button type="button" onClick={onSignOut} className="studio-nav-link">Sign out</button>}<span>Dein Deutsch, jeden Tag.</span><small>A little practice goes a long way.</small></div></aside>
-    <header className="studio-mobile-header"><button type="button" className="studio-brand" onClick={() => navigate("Home")}><span className="studio-brand-mark">D<span>.</span></span><span><strong>Deutsch Meister</strong><small>YOUR LEARNING STUDIO</small></span></button><button type="button" className="studio-menu-button" aria-expanded={open} aria-controls="mobile-navigation" aria-label={open ? "Close navigation" : "Open navigation"} onClick={() => setOpen(!open)}>{open ? <X size={21}/> : <Menu size={21}/>}</button></header>
-    {open && <div id="mobile-navigation" className="studio-mobile-menu"><NavigationLinks activeTab={activeTab} onNavigate={navigate}/>{onSignOut && <button type="button" onClick={onSignOut} className="studio-nav-link">Sign out</button>}</div>}
+    <aside className="dm-rail" aria-label="Main navigation">
+      <button type="button" className="dm-brand" onClick={() => onNavigate("Home")} aria-label="Deutsch Meister home"><span className="dm-brand-mark" aria-hidden="true">D</span></button>
+      <nav className="dm-rail-items">{MAIN_TABS.map(({ key, label, icon: Icon, tone }) => {
+        const active = isActiveTab(key, activeTab);
+        return <button key={key} type="button" onClick={() => onNavigate(key)} aria-current={active ? "page" : undefined} className={`dm-rail-item dm-tone-${tone} ${active ? "is-active" : ""}`}>
+          <span className="dm-rail-pill"><Icon size={22} aria-hidden="true" /></span><span className="dm-rail-label">{label}</span>
+        </button>;
+      })}</nav>
+      <div className="dm-rail-footer">
+        <button type="button" onClick={() => onNavigate("Dashboard")} aria-current={activeTab === "Dashboard" ? "page" : undefined} className={`dm-rail-item ${activeTab === "Dashboard" ? "is-active" : ""}`} aria-label="Settings and backup"><span className="dm-rail-pill"><Settings size={20} aria-hidden="true" /></span><span className="dm-rail-label">Settings</span></button>
+        {onSignOut && <button type="button" onClick={onSignOut} className="dm-text-btn">Sign out</button>}
+      </div>
+    </aside>
+    <header className="dm-topbar">
+      <button type="button" className="dm-brand-row" onClick={() => onNavigate("Home")}><span className="dm-brand-mark" aria-hidden="true">D</span><strong>Deutsch Meister</strong></button>
+      <button type="button" onClick={() => onNavigate("Dashboard")} className="dm-icon-btn" aria-label="Settings and backup"><Settings size={20} /></button>
+    </header>
   </>;
 }
