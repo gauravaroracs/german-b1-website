@@ -13,3 +13,11 @@ test("searches original text and cached translation without case sensitivity", (
   assert.deepEqual(orderAndFilterTexts(texts, " MORNING "), [texts[0]]);
   assert.deepEqual(orderAndFilterTexts(texts, "not found"), []);
 });
+
+test('breakdowns prepared for a word\'s examples stay out of Your texts', () => {
+  const texts = [
+    { id: 'a', original: 'Ich lerne Deutsch.', createdAt: '2026-12-01T10:00:00Z' },
+    { id: 'b', original: 'Die Stelle klingt gut.', source: 'word-example', createdAt: '2026-12-03T10:00:00Z' },
+  ];
+  assert.deepEqual(orderAndFilterTexts(texts).map((item) => item.id), ['a']);
+});

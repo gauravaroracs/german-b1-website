@@ -1448,6 +1448,23 @@ function App() {
   const [sentenceExplanations, setSentenceExplanations, sentenceExplanationsLoaded] = useStoredState("sentence-explanations", []);
   const [keptExamples, setKeptExamples, keptExamplesLoaded] = useStoredState("kept-examples", []);
   const [activeExplanationId, setActiveExplanationId] = useState(null);
+  const [preparingSentences, setPreparingSentences] = useState(() => new Set());
+  const preparingSentencesRef = useRef(new Set());
+  const sentenceExplanationsRef = useRef(sentenceExplanations);
+  sentenceExplanationsRef.current = sentenceExplanations;
+  const prepareSentencesRef = useRef(null);
+  const failedSentencesRef = useRef(new Set());
+  // Words added in the last 3 days get their example breakdowns ready in the background,
+  // one word at a time, before you even open them.
+  useEffect(() => {
+    if (!vocabWordsLoaded || !sentenceExplanationsLoaded || preparingSentences.size || !prepareSentencesRef.current) return;
+    const since = new Date(Date.now() - 3 * 86400000);
+    const sinceKey = [since.getFullYear(), String(since.getMonth() + 1).padStart(2, "0"), String(since.getDate()).padStart(2, "0")].join("-");
+    const ready = new Set(sentenceExplanations.filter((item) => item.analysis && !item.analysis.offlinePreview).map((item) => item.original));
+    const needs = (word) => (word.contexts || []).some((ctx) => { const text = String(ctx?.sentence || "").trim(); return text && !ready.has(text) && !failedSentencesRef.current.has(text); });
+    const next = (vocabWords || []).find((word) => String(word.addedAt || "") >= sinceKey && needs(word));
+    if (next) prepareSentencesRef.current((next.contexts || []).map((ctx) => ctx.sentence).filter((text) => !failedSentencesRef.current.has(String(text || "").trim())));
+  }, [vocabWordsLoaded, sentenceExplanationsLoaded, vocabWords, sentenceExplanations, preparingSentences, apiKey]);
   const [grammarLessons, setGrammarLessons, grammarLessonsLoaded] = useStoredState("grammar-lessons", []);
   const [grammarSession, setGrammarSession, grammarSessionLoaded, persistGrammarSession] = useStoredState("grammar-session", {});
   const [timerState, setTimerState] = useStoredState("daily-timers", {});
@@ -1608,6 +1625,33 @@ function App() {
   if (!apiKey) return <ApiKeyScreen keyInput={keyInput} setKeyInput={setKeyInput} saveKey={saveKey} skipKey={skipKey} useHostedAI={useHostedAI} hostedAIAvailable={HOSTED_AI_ENABLED && Boolean(getCloudStorageStatus().connected)} />;
 
   const vocabDataReady = vocabWordsLoaded && savedSentencesLoaded && sentenceExplanationsLoaded && keptExamplesLoaded;
+  const sentenceAiReady = Boolean(apiKey && apiKey !== "offline-mode" && (apiKey !== "platform-mode" || (HOSTED_AI_ENABLED && syncStatus.connected)));
+  const hasFullBreakdown = (text) => sentenceExplanationsRef.current.some((item) => item.original === text && item.analysis && !item.analysis.offlinePreview);
+  const sentenceBreakdownState = (text) => preparingSentences.has(text) ? "preparing" : sentenceExplanations.some((item) => item.original === text && item.analysis && !item.analysis.offlinePreview) ? "ready" : "none";
+  // Opening a word prepares the breakdown of its example sentences in the background and keeps it,
+  // so "Translate & break down" opens instantly. Each sentence is generated once.
+  const prepareSentenceBreakdowns = async (sentences) => {
+    if (!sentenceAiReady) return;
+    const todo = [...new Set((sentences || []).map((text) => String(text || "").trim()).filter(Boolean))]
+      .filter((text) => !preparingSentencesRef.current.has(text) && !hasFullBreakdown(text))
+      .slice(0, 3);
+    if (!todo.length) return;
+    todo.forEach((text) => preparingSentencesRef.current.add(text));
+    setPreparingSentences(new Set(preparingSentencesRef.current));
+    for (const text of todo) {
+      try {
+        const analysis = await fetchSentenceAnalysis(apiKey, text);
+        setSentenceExplanations((current) => current.some((item) => item.original === text && item.analysis && !item.analysis.offlinePreview) ? current : [{ id: `${Date.now()}-${Math.random().toString(16).slice(2)}`, original: text, analysis, source: "word-example", createdAt: new Date().toISOString() }, ...current.filter((item) => item.original !== text)]);
+      } catch {
+        // Leave it: the button still generates the breakdown on demand.
+        failedSentencesRef.current.add(text);
+      } finally {
+        preparingSentencesRef.current.delete(text);
+        setPreparingSentences(new Set(preparingSentencesRef.current));
+      }
+    }
+  };
+  prepareSentencesRef.current = prepareSentenceBreakdowns;
   const practiceDataReady = vocabDataReady && practiceMessagesLoaded && practiceScenarioLoaded && practiceDraftLoaded && grammarLessonsLoaded;
   const signOut = async () => {
     if (!supabase) return;
@@ -1671,6 +1715,8 @@ function App() {
     setSentenceExplanations,
     keptExamples,
     setKeptExamples,
+    onPrepareSentences: prepareSentenceBreakdowns,
+    sentenceBreakdownState,
     onExplainSentence: (text) => {
       const previous = sentenceExplanations.find((item) => item.original === text);
       setActiveExplanationId(previous?.id || `draft:${text}`);
@@ -1745,6 +1791,8 @@ function App() {
           const previous = sentenceExplanations.find((item) => item.original === text);
           setActiveExplanationId(previous?.id || `draft:${text}`);
         }}
+        onPrepareSentences={prepareSentenceBreakdowns}
+        sentenceBreakdownState={sentenceBreakdownState}
         onBreakDownSentence={(text) => {
           // Opens on top of the word, so closing the breakdown returns to it.
           const previous = sentenceExplanations.find((item) => item.original === text);
@@ -1755,6 +1803,7 @@ function App() {
         id={activeExplanationId}
         apiKey={apiKey}
         explanations={sentenceExplanations}
+        pendingTexts={preparingSentences}
         setExplanations={setSentenceExplanations}
         vocabWords={vocabWords}
         setVocabWords={setVocabWords}
@@ -3286,7 +3335,7 @@ function BulkWordPreview({ text, apiKey, vocabWords, setVocabWords, onBack, onWh
   </section>;
 }
 
-function QuickVocabModal({ open, onClose, onReview = () => {}, apiKey, vocabWords, setVocabWords, onExplainSentence = () => {}, onBreakDownSentence = null }) {
+function QuickVocabModal({ open, onClose, onReview = () => {}, apiKey, vocabWords, setVocabWords, onExplainSentence = () => {}, onBreakDownSentence = null, onPrepareSentences = null, sentenceBreakdownState = null }) {
   const [word, setWord] = useState("");
   const [preview, setPreview] = useState(null);
   const [savedEntries, setSavedEntries] = useState([]);
@@ -3464,6 +3513,8 @@ function QuickVocabModal({ open, onClose, onReview = () => {}, apiKey, vocabWord
           onDelete={(entry) => { if (window.confirm(`Delete “${entry.word}” from Words?`)) { setVocabWords((current) => current.filter((item) => item.id !== entry.id)); setPreview(null); } }}
           apiKey={apiKey}
           onExplainSentence={onBreakDownSentence}
+          onPrepareSentences={onPrepareSentences}
+          sentenceBreakdownState={sentenceBreakdownState}
         />}
         </>
       )}
@@ -3674,7 +3725,7 @@ function TypingDots() {
   );
 }
 
-function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabWords, setActiveTab, reviewPage = false, initialView = "vault", savedSentences = [], setSavedSentences = () => {}, sentenceExplanations = [], onExplainSentence = () => {}, keptExamples = [], setKeptExamples = () => {} }) {
+function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabWords, setActiveTab, reviewPage = false, initialView = "vault", savedSentences = [], setSavedSentences = () => {}, sentenceExplanations = [], onExplainSentence = () => {}, onPrepareSentences = null, sentenceBreakdownState = null, keptExamples = [], setKeptExamples = () => {} }) {
   const [query, setQuery] = useState("");
   const [showAllTexts, setShowAllTexts] = useState(false);
   const [textQuery, setTextQuery] = useState("");
@@ -3984,8 +4035,8 @@ function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabW
         )}
       </div>
 
-      {!reviewPage && activeView === "vault" && sentenceExplanations.length > 0 && <section className="rounded-2xl border border-[#E5E7EB] bg-white p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="text-sm font-bold text-[#111827]">Your texts</h3><p className="mt-1 text-xs text-[#6B7280]">Reopen a saved explanation without generating it again.</p></div>{sentenceExplanations.length > 5 && <button type="button" onClick={() => { setShowAllTexts(!showAllTexts); setTextQuery(""); setTextPage(1); }} className="text-sm font-semibold text-teal-700 underline">{showAllTexts ? "Show recent texts" : `View all ${sentenceExplanations.length} texts`}</button>}</div>
+      {!reviewPage && activeView === "vault" && recentTexts.length > 0 && <section className="rounded-2xl border border-[#E5E7EB] bg-white p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="text-sm font-bold text-[#111827]">Your texts</h3><p className="mt-1 text-xs text-[#6B7280]">Reopen a saved explanation without generating it again.</p></div>{recentTexts.length > 5 && <button type="button" onClick={() => { setShowAllTexts(!showAllTexts); setTextQuery(""); setTextPage(1); }} className="text-sm font-semibold text-teal-700 underline">{showAllTexts ? "Show recent texts" : `View all ${recentTexts.length} texts`}</button>}</div>
         {showAllTexts && <label className="mt-3 block text-xs font-semibold text-[#374151]">Search your texts<input value={textQuery} onChange={(event) => { setTextQuery(event.target.value); setTextPage(1); }} placeholder="Search text or translation" className="mt-1 block w-full rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm outline-none focus:border-[#1a73e8]" /></label>}
         <div className="mt-3 flex flex-wrap gap-2">{visibleTexts.map((item) => <button key={item.id} onClick={() => onExplainSentence(item.original)} className="max-w-full truncate rounded-full border border-emerald-200 bg-emerald-50 px-3 py-2 text-left text-xs font-semibold text-emerald-900">{item.original}</button>)}</div>
         {showAllTexts && (matchingTexts.length ? <p className="mt-3 text-xs text-[#6B7280]" aria-live="polite">{matchingTexts.length} {matchingTexts.length === 1 ? "text" : "texts"} · Page {currentTextPage} of {textPageCount}</p> : <p role="status" className="mt-3 text-sm text-[#6B7280]">No texts match your search.</p>)}
@@ -4072,6 +4123,8 @@ function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabW
           onDelete={(entry) => setDeleteTarget(entry)}
           apiKey={apiKey}
           onExplainSentence={onExplainSentence}
+          onPrepareSentences={onPrepareSentences}
+          sentenceBreakdownState={sentenceBreakdownState}
         />
       )}
       {modal && (
@@ -4471,8 +4524,12 @@ function ReviewSession({ deck, setDeck, vocabWords, setVocabWords, savedSentence
   );
 }
 
-function WordDetail({ word, notice = "", allWords, onClose, onUpdate, onQuickAdd, onReview, onDelete = () => {}, apiKey, onExplainSentence = null }) {
+function WordDetail({ word, notice = "", allWords, onClose, onUpdate, onQuickAdd, onReview, onDelete = () => {}, apiKey, onExplainSentence = null, onPrepareSentences = null, sentenceBreakdownState = null }) {
   const [detailTab, setDetailTab] = useState("Overview");
+  const exampleSentenceKey = (word.contexts || []).map((ctx) => ctx.sentence).join("\n");
+  useEffect(() => {
+    if (onPrepareSentences && exampleSentenceKey) onPrepareSentences(exampleSentenceKey.split("\n"));
+  }, [exampleSentenceKey]);
   const [note, setNote] = useState(word.note || "");
   const [aiAction, setAiAction] = useState("");
   const [aiOutput, setAiOutput] = useState("");
@@ -4606,7 +4663,7 @@ function WordDetail({ word, notice = "", allWords, onClose, onUpdate, onQuickAdd
           ) : (
             <>
               <div className="flex flex-wrap gap-2"><button onClick={() => { setExampleDraft(word.contexts || []); setEditingExamples(true); }} className={secondaryButton}>Correct examples</button>{word.exampleStatus !== "reviewed" && <button onClick={() => onUpdate({ ...word, exampleStatus: "reviewed" })} className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-semibold text-emerald-800">Mark examples reviewed</button>}</div>
-              {(word.contexts || []).map((ctx, index) => <SentenceCard key={index} ctx={ctx} target={word.word} cloze={cloze} setCloze={setCloze} onBreakDown={onExplainSentence} />)}
+              {(word.contexts || []).map((ctx, index) => <SentenceCard key={index} ctx={ctx} target={word.word} cloze={cloze} setCloze={setCloze} onBreakDown={onExplainSentence} breakdownState={sentenceBreakdownState?.(String(ctx.sentence || "").trim()) || "none"} />)}
             </>
           )}
         </section>}
@@ -4627,7 +4684,7 @@ function WordDetail({ word, notice = "", allWords, onClose, onUpdate, onQuickAdd
   );
 }
 
-function SentenceCard({ ctx, target, cloze, setCloze, onBreakDown = null }) {
+function SentenceCard({ ctx, target, cloze, setCloze, onBreakDown = null, breakdownState = "none" }) {
   const [show, setShow] = useState(false);
   const [answer, setAnswer] = useState("");
   const active = cloze === ctx.sentence;
@@ -4642,7 +4699,7 @@ function SentenceCard({ ctx, target, cloze, setCloze, onBreakDown = null }) {
         {active ? <>{boldWord(ctx.sentence, target, true)} <input value={answer} onChange={(e) => setAnswer(e.target.value)} onClick={(e) => e.stopPropagation()} className="ml-2 w-32 rounded-lg border border-[#E5E7EB] px-2 py-1" placeholder={target} /> {answer && <span className={correct ? "text-emerald-600" : "text-rose-600"}>{correct ? "Correct" : `Check: ${target}`}</span>}</> : boldWord(ctx.sentence, target)}
       </button>
       <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
-        {onBreakDown && <button onClick={() => onBreakDown(ctx.sentence)} className="rounded-lg bg-[#e8f0fe] px-3 py-2 text-sm font-bold text-[#1a73e8] hover:bg-[#d2e3fc]">Translate &amp; break down</button>}
+        {onBreakDown && <button onClick={() => onBreakDown(ctx.sentence)} className="rounded-lg bg-[#e8f0fe] px-3 py-2 text-sm font-bold text-[#1a73e8] hover:bg-[#d2e3fc]">{breakdownState === "preparing" ? "Preparing breakdown…" : breakdownState === "ready" ? "✓ Translate & break down" : "Translate & break down"}</button>}
         <button onClick={() => setShow(!show)} className="text-xs font-semibold text-[#1a73e8]">{show ? "Hide translation" : onBreakDown ? "Quick translation" : "Reveal translation"}</button>
       </div>
       {show && <p className="mt-2 text-sm text-[#6B7280]">{ctx.translation}</p>}
@@ -4683,11 +4740,27 @@ function makeOfflineSentenceAnalysis(original) {
   };
 }
 
+async function fetchSentenceAnalysis(apiKey, original) {
+  const prompt = `You are Lena, a warm German tutor for a B1 learner. Analyze this exact German input without changing it: ${JSON.stringify(original)}. Return only JSON with keys expressionType, level, meaning (plain English speaker intent), translation (natural English), whenToSay, memoryTip (a short, specific, memorable cue for recalling this whole sentence and its meaning; use an accurate grammar or phrase pattern when useful, otherwise a vivid simple image; do not invent etymology or false word origins; never leave empty), chunks (array of {text,role,gloss}), wordOrder (specific finite-verb position rule), tokens (array of {surface,lemma,translation,artikel,type,level,pronunciation,memoryTip}; give each useful word its own accurate, short memory cue and never leave it empty), contexts (exactly two natural example objects {german,translation}), followUp. Identify the main dictionary forms accurately. Explain at least one word order rule specifically for this input. Contexts must be distinct natural sentences, and all German text must be idiomatic.`;
+  const generated = validateSentenceAnalysis(parseJsonResponse(await callOpenAI(apiKey, [{ role: "user", content: prompt }])));
+  if (!generated) throw new Error("The explanation was incomplete. Please try again.");
+  return {
+    ...generated,
+    memoryTip: generated.memoryTip || getMemoryTip(original, generated.translation || generated.meaning || "its meaning", original),
+    contexts: Array.isArray(generated.contexts) ? generated.contexts.slice(0, 2) : [],
+    tokens: (Array.isArray(generated.tokens) ? generated.tokens : []).map((token) => ({
+      ...token,
+      memoryTip: token.memoryTip || getMemoryTip(token.lemma || token.surface, token.translation || "its meaning", original),
+    })),
+    chunks: Array.isArray(generated.chunks) ? generated.chunks : [],
+  };
+}
+
 function SentenceExplanation(props) {
   return <SingleSentenceExplanation {...props} />;
 }
 
-function SingleSentenceExplanation({ id, apiKey, explanations, setExplanations, vocabWords, setVocabWords, savedSentences, setSavedSentences, keptExamples, setKeptExamples, onClose }) {
+function SingleSentenceExplanation({ id, apiKey, explanations, setExplanations, vocabWords, setVocabWords, savedSentences, setSavedSentences, keptExamples, setKeptExamples, onClose, pendingTexts = null }) {
   const draftText = id.startsWith("draft:") ? id.slice(6) : "";
   const saved = explanations.find((item) => item.id === id || item.original === draftText);
   const [analysis, setAnalysis] = useState(saved?.analysis || null);
@@ -4723,19 +4796,7 @@ function SingleSentenceExplanation({ id, apiKey, explanations, setExplanations, 
     }
     setBusy(true); setFailure(""); setMessage("");
     try {
-      const prompt = `You are Lena, a warm German tutor for a B1 learner. Analyze this exact German input without changing it: ${JSON.stringify(original)}. Return only JSON with keys expressionType, level, meaning (plain English speaker intent), translation (natural English), whenToSay, memoryTip (a short, specific, memorable cue for recalling this whole sentence and its meaning; use an accurate grammar or phrase pattern when useful, otherwise a vivid simple image; do not invent etymology or false word origins; never leave empty), chunks (array of {text,role,gloss}), wordOrder (specific finite-verb position rule), tokens (array of {surface,lemma,translation,artikel,type,level,pronunciation,memoryTip}; give each useful word its own accurate, short memory cue and never leave it empty), contexts (exactly two natural example objects {german,translation}), followUp. Identify the main dictionary forms accurately. Explain at least one word order rule specifically for this input. Contexts must be distinct natural sentences, and all German text must be idiomatic.`;
-      const generated = validateSentenceAnalysis(parseJsonResponse(await callOpenAI(apiKey, [{ role: "user", content: prompt }])));
-      if (!generated) throw new Error("The explanation was incomplete. Please try again.");
-      const next = {
-        ...generated,
-        memoryTip: generated.memoryTip || getMemoryTip(original, generated.translation || generated.meaning || "its meaning", original),
-        contexts: Array.isArray(generated.contexts) ? generated.contexts.slice(0, 2) : [],
-        tokens: (Array.isArray(generated.tokens) ? generated.tokens : []).map((token) => ({
-          ...token,
-          memoryTip: token.memoryTip || getMemoryTip(token.lemma || token.surface, token.translation || "its meaning", original),
-        })),
-        chunks: Array.isArray(generated.chunks) ? generated.chunks : [],
-      };
+      const next = await fetchSentenceAnalysis(apiKey, original);
       const record = { id: saved?.id || `${Date.now()}-${Math.random().toString(16).slice(2)}`, original, analysis: next, createdAt: saved?.createdAt || new Date().toISOString() };
       setExplanations((current) => [record, ...current.filter((item) => item.original !== original)]);
       setAnalysis(next);
@@ -4745,10 +4806,11 @@ function SingleSentenceExplanation({ id, apiKey, explanations, setExplanations, 
     } finally { generationLock.current = false; setBusy(false); }
   };
 
+  const waitingForBackground = Boolean(pendingTexts?.has?.(original.trim()));
   useEffect(() => {
-    if (saved?.analysis) return;
-    if (original.trim() && !analysis && !busy) generate();
-  }, [id]);
+    if (saved?.analysis || analysis || busy || waitingForBackground) return;
+    if (original.trim()) generate();
+  }, [id, waitingForBackground]);
 
   const keepOriginal = () => {
     const key = `original:${actualId}`;
@@ -4801,7 +4863,7 @@ function SingleSentenceExplanation({ id, apiKey, explanations, setExplanations, 
 
   return <div className="studio-sentence-detail fixed inset-0 z-[60] overflow-y-auto bg-[#f6f8fc] text-[#17151D]"><div className="mx-auto max-w-3xl px-4 pb-24 pt-5 sm:px-6">
     <div className="flex items-center gap-4"><button onClick={onClose} disabled={busy || busyContext !== null} className="rounded-xl border border-[#E5E7EB] bg-white p-2 disabled:opacity-50" aria-label="Back"><ChevronRight className="rotate-180" size={20} /></button><div><h2 className="text-2xl font-bold">Explain</h2><p className="text-sm text-[#6B7280]">Understand the German you just met.</p></div></div>
-    {!analysis && <section className="mt-7 rounded-3xl border border-[#E5E7EB] bg-white p-5"><label className="text-xs font-semibold uppercase tracking-wide text-[#6B7280]">Your sentence<textarea value={original} onChange={(event) => setOriginal(event.target.value)} rows={3} className="mt-3 w-full rounded-xl border border-[#E5E7EB] bg-white p-3 text-base leading-7 text-[#111827] outline-none focus:ring-2 focus:ring-emerald-500" /></label><button disabled={busy} onClick={generate} className="mt-4 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white disabled:opacity-60">{busy ? "Lena is explaining…" : "Explain this sentence"}</button>{failure && <p role="alert" className="mt-3 text-sm text-amber-800">{failure}</p>}</section>}
+    {!analysis && <section className="mt-7 rounded-3xl border border-[#E5E7EB] bg-white p-5"><label className="text-xs font-semibold uppercase tracking-wide text-[#6B7280]">Your sentence<textarea value={original} onChange={(event) => setOriginal(event.target.value)} rows={3} className="mt-3 w-full rounded-xl border border-[#E5E7EB] bg-white p-3 text-base leading-7 text-[#111827] outline-none focus:ring-2 focus:ring-emerald-500" /></label><button disabled={busy} onClick={generate} className="mt-4 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white disabled:opacity-60">{busy || waitingForBackground ? "Lena is explaining…" : "Explain this sentence"}</button>{failure && <p role="alert" className="mt-3 text-sm text-amber-800">{failure}</p>}</section>}
     {analysis && <article className="mt-6 rounded-3xl border border-[#E5E7EB] bg-white p-5 shadow-sm sm:p-7">
       <div className="flex items-start justify-between gap-3"><h3 className="text-xl font-bold leading-8">{original}</h3><button onClick={() => speak(original, .85)} className="rounded-lg p-2" aria-label="Play sentence"><Volume2 size={19} /></button></div>
       <div className="mt-3 flex gap-2"><span className="rounded-full bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-700">{analysis.expressionType || "Sentence"}</span>{analysis.level && <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">{analysis.level}</span>}</div>
