@@ -1745,6 +1745,11 @@ function App() {
           const previous = sentenceExplanations.find((item) => item.original === text);
           setActiveExplanationId(previous?.id || `draft:${text}`);
         }}
+        onBreakDownSentence={(text) => {
+          // Opens on top of the word, so closing the breakdown returns to it.
+          const previous = sentenceExplanations.find((item) => item.original === text);
+          setActiveExplanationId(previous?.id || `draft:${text}`);
+        }}
       />}
       {activeExplanationId && vocabDataReady && <SentenceExplanation
         id={activeExplanationId}
@@ -3281,7 +3286,7 @@ function BulkWordPreview({ text, apiKey, vocabWords, setVocabWords, onBack, onWh
   </section>;
 }
 
-function QuickVocabModal({ open, onClose, onReview = () => {}, apiKey, vocabWords, setVocabWords, onExplainSentence = () => {} }) {
+function QuickVocabModal({ open, onClose, onReview = () => {}, apiKey, vocabWords, setVocabWords, onExplainSentence = () => {}, onBreakDownSentence = null }) {
   const [word, setWord] = useState("");
   const [preview, setPreview] = useState(null);
   const [savedEntries, setSavedEntries] = useState([]);
@@ -3458,6 +3463,7 @@ function QuickVocabModal({ open, onClose, onReview = () => {}, apiKey, vocabWord
           onReview={onReview}
           onDelete={(entry) => { if (window.confirm(`Delete “${entry.word}” from Words?`)) { setVocabWords((current) => current.filter((item) => item.id !== entry.id)); setPreview(null); } }}
           apiKey={apiKey}
+          onExplainSentence={onBreakDownSentence}
         />}
         </>
       )}
@@ -4065,6 +4071,7 @@ function Vocab({ apiKey, vocabWords, setVocabWords, persistVocabWords, getVocabW
           onReview={(entry) => setReviewDeck([entry])}
           onDelete={(entry) => setDeleteTarget(entry)}
           apiKey={apiKey}
+          onExplainSentence={onExplainSentence}
         />
       )}
       {modal && (
@@ -4464,7 +4471,7 @@ function ReviewSession({ deck, setDeck, vocabWords, setVocabWords, savedSentence
   );
 }
 
-function WordDetail({ word, notice = "", allWords, onClose, onUpdate, onQuickAdd, onReview, onDelete = () => {}, apiKey }) {
+function WordDetail({ word, notice = "", allWords, onClose, onUpdate, onQuickAdd, onReview, onDelete = () => {}, apiKey, onExplainSentence = null }) {
   const [detailTab, setDetailTab] = useState("Overview");
   const [note, setNote] = useState(word.note || "");
   const [aiAction, setAiAction] = useState("");
@@ -4599,7 +4606,7 @@ function WordDetail({ word, notice = "", allWords, onClose, onUpdate, onQuickAdd
           ) : (
             <>
               <div className="flex flex-wrap gap-2"><button onClick={() => { setExampleDraft(word.contexts || []); setEditingExamples(true); }} className={secondaryButton}>Correct examples</button>{word.exampleStatus !== "reviewed" && <button onClick={() => onUpdate({ ...word, exampleStatus: "reviewed" })} className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-semibold text-emerald-800">Mark examples reviewed</button>}</div>
-              {(word.contexts || []).map((ctx, index) => <SentenceCard key={index} ctx={ctx} target={word.word} cloze={cloze} setCloze={setCloze} />)}
+              {(word.contexts || []).map((ctx, index) => <SentenceCard key={index} ctx={ctx} target={word.word} cloze={cloze} setCloze={setCloze} onBreakDown={onExplainSentence} />)}
             </>
           )}
         </section>}
@@ -4620,7 +4627,7 @@ function WordDetail({ word, notice = "", allWords, onClose, onUpdate, onQuickAdd
   );
 }
 
-function SentenceCard({ ctx, target, cloze, setCloze }) {
+function SentenceCard({ ctx, target, cloze, setCloze, onBreakDown = null }) {
   const [show, setShow] = useState(false);
   const [answer, setAnswer] = useState("");
   const active = cloze === ctx.sentence;
@@ -4634,7 +4641,10 @@ function SentenceCard({ ctx, target, cloze, setCloze }) {
       <button onClick={() => setCloze(active ? null : ctx.sentence)} className="mt-3 block w-full text-left text-sm font-semibold leading-6">
         {active ? <>{boldWord(ctx.sentence, target, true)} <input value={answer} onChange={(e) => setAnswer(e.target.value)} onClick={(e) => e.stopPropagation()} className="ml-2 w-32 rounded-lg border border-[#E5E7EB] px-2 py-1" placeholder={target} /> {answer && <span className={correct ? "text-emerald-600" : "text-rose-600"}>{correct ? "Correct" : `Check: ${target}`}</span>}</> : boldWord(ctx.sentence, target)}
       </button>
-      <button onClick={() => setShow(!show)} className="mt-2 text-xs font-semibold text-[#1a73e8]">{show ? "Hide translation" : "Reveal translation"}</button>
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
+        {onBreakDown && <button onClick={() => onBreakDown(ctx.sentence)} className="rounded-lg bg-[#e8f0fe] px-3 py-2 text-sm font-bold text-[#1a73e8] hover:bg-[#d2e3fc]">Translate &amp; break down</button>}
+        <button onClick={() => setShow(!show)} className="text-xs font-semibold text-[#1a73e8]">{show ? "Hide translation" : onBreakDown ? "Quick translation" : "Reveal translation"}</button>
+      </div>
       {show && <p className="mt-2 text-sm text-[#6B7280]">{ctx.translation}</p>}
     </div>
   );
