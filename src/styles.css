@@ -458,3 +458,15 @@ textarea {
 .studio-app .dm-fab:active { transform: scale(.97); }
 @media (max-width: 480px) { .studio-app .dm-fab span { display: inline; } .studio-app .dm-fab { width: auto; padding: 0 26px; left: 16px; right: 16px; justify-content: center; } }
 @media (min-width: 900px) { .studio-app .dm-fab { right: 36px; bottom: 36px; } }
+
+/* Top lookup bar: always available, minimal */
+.dm-lookup { position: sticky; top: 0; z-index: 25; background: rgba(255,255,255,.94); backdrop-filter: blur(8px); border-bottom: 1px solid #dde3ee; padding: 10px 16px; }
+.dm-lookup-inner { max-width: 72rem; margin: 0 auto; display: flex; align-items: center; gap: 10px; background: #fff; border: 2px solid #c7d7f5; border-radius: 18px; padding: 4px 4px 4px 14px; }
+.dm-lookup-inner:focus-within { border-color: #1a73e8; box-shadow: 0 0 0 3px rgba(26,115,232,.18); }
+.dm-lookup-icon { color: #5f6368; flex: none; }
+.studio-app .dm-lookup-input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: 1.05rem; padding: 10px 4px; color: #172c2a; }
+.studio-app .dm-lookup-btn { flex: none; border: 0; border-radius: 14px; background: #1a73e8; color: #fff; font-weight: 800; font-size: 1rem; padding: 0 20px; min-height: 48px; cursor: pointer; }
+.studio-app .dm-lookup-btn:disabled { background: #a8c7fa; cursor: default; }
+@media (max-width: 520px) { .dm-lookup { padding: 8px 10px; } .studio-app .dm-lookup-btn { padding: 0 14px; font-size: .9rem; } }
+@media (max-width: 899px) { .dm-lookup { top: 63px; } }
+@media (max-width: 420px) { .dm-lookup-more { display: none; } }

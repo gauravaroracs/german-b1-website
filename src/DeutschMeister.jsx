@@ -61,6 +61,7 @@ import { IncompleteEnrichmentError, mergeVocabEnrichment, normalizeCompound } fr
 import { enrichSavedVocabulary } from "./vocabEnrichmentRun";
 import { persistLatestState } from "./persistLatestState";
 import { orderAndFilterTexts } from "./textLibrary";
+import TopLookupBar from "./TopLookupBar";
 import { buildDailyStoryPrompt, chooseOfflineDailyStory, dailyStoryTheme, findDailyStory, mergeBuiltInStories, needsAutoStory, selectDailyStoryWords } from "./dailyStory";
 import { buildPracticeTurnMessages } from "./practiceConversation.js";
 import TextPagination from "./TextPagination";
@@ -1424,6 +1425,7 @@ function App() {
   const [activeTab, setActiveTab] = useState("Home");
   const grammarRoundSaving = useRef(false);
   const [quickVocabOpen, setQuickVocabOpen] = useState(false);
+  const [quickSeed, setQuickSeed] = useState(null);
   const [guidedMode, setGuidedMode] = useState(false);
   const [guidedStep, setGuidedStep] = useState(0);
   const [storedActiveTab, setStoredActiveTab, activeTabLoaded] = useStoredState("active-tab", "Home");
@@ -1750,6 +1752,7 @@ function App() {
     <div className="studio-app min-h-screen text-[#172c2a]">
       <StudioNavigation activeTab={activeTab} onNavigate={changeTab} onSignOut={syncStatus.connected ? signOut : undefined} />
       <div className="studio-content">
+      {vocabDataReady && <TopLookupBar onSubmit={(text) => { setQuickSeed({ text, n: Date.now() }); setQuickVocabOpen(true); }} />}
       {syncStatus.lastError && <div role="alert" className="bg-amber-100 px-4 py-3 text-sm font-semibold text-amber-900">Cloud sync needs attention: {syncStatus.lastError} Your recent changes may only be stored in this browser.</div>}
       <main className="mx-auto max-w-6xl px-4 py-6 pb-24 sm:pb-8">
         <AnimatePresence mode="wait">
@@ -1781,6 +1784,7 @@ function App() {
       {vocabDataReady && <QuickVocabButton onClick={() => setQuickVocabOpen(true)} />}
       {vocabDataReady && <QuickVocabModal
         open={quickVocabOpen}
+        seed={quickSeed}
         onClose={() => setQuickVocabOpen(false)}
         onReview={() => { setQuickVocabOpen(false); changeTab("Review"); }}
         apiKey={apiKey}
@@ -3335,7 +3339,7 @@ function BulkWordPreview({ text, apiKey, vocabWords, setVocabWords, onBack, onWh
   </section>;
 }
 
-function QuickVocabModal({ open, onClose, onReview = () => {}, apiKey, vocabWords, setVocabWords, onExplainSentence = () => {}, onBreakDownSentence = null, onPrepareSentences = null, sentenceBreakdownState = null }) {
+function QuickVocabModal({ open, seed = null, onClose, onReview = () => {}, apiKey, vocabWords, setVocabWords, onExplainSentence = () => {}, onBreakDownSentence = null, onPrepareSentences = null, sentenceBreakdownState = null }) {
   const [word, setWord] = useState("");
   const [preview, setPreview] = useState(null);
   const [savedEntries, setSavedEntries] = useState([]);
@@ -3430,6 +3434,19 @@ function QuickVocabModal({ open, onClose, onReview = () => {}, apiKey, vocabWord
     setListChoice(false);
     setError("");
   };
+
+  // Text sent from the top bar: fill the box and run the lookup straight away.
+  const [autoRun, setAutoRun] = useState(0);
+  useEffect(() => {
+    if (!open || !seed?.text) return;
+    setWord(seed.text); setPreview(null); setSavedEntries([]); setError(""); setListChoice(false);
+    setAutoRun(seed.n);
+  }, [seed?.n, open]);
+  useEffect(() => {
+    if (!autoRun || !open || word !== seed?.text) return;
+    setAutoRun(0);
+    lookup();
+  }, [autoRun, word, open]);
 
   return (
     <AnimatePresence>
